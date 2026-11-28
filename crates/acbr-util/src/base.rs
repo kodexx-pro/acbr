@@ -382,6 +382,25 @@ pub fn esta_zerado_i32_or_err(value: i32, message: &str) -> Result<(), &str> {
         Ok(())
     }
 }
+/// Interpreta `#nn,valor,#nn` como bytes, conforme `ACBrUtil.Base.AscToString`.
+/// Tokens numéricos fora de 0..=255 ou malformados são mantidos como texto.
+pub fn asc_to_string(input: &str) -> alloc::vec::Vec<u8> {
+    let mut output = alloc::vec::Vec::new();
+    for token in input.trim().split(',') {
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(number) = token.strip_prefix('#').and_then(|s| s.parse::<u16>().ok()) {
+            if number <= u8::MAX as u16 {
+                output.push(number as u8);
+                continue;
+            }
+        }
+        output.extend_from_slice(token.as_bytes());
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -413,6 +432,8 @@ mod tests {
     #[test]
     fn command_translation() {
         assert_eq!(traduz_comando("#13,#10 | newline"), vec![13, 10]);
+        assert_eq!(asc_to_string("#13,v,#10"), vec![13, b'v', 10]);
+        assert_eq!(asc_to_string("#256,abc,#x"), b"#256abc#x");
         assert_eq!(pos_ex_a("b", "abc", 2), 2);
     }
 }

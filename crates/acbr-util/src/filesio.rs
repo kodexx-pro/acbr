@@ -295,6 +295,11 @@ mod tests {
         std::fs::write(dir.join("two.xml"), b"y").unwrap();
         assert_eq!(find_files(&dir, "*.txt", false).unwrap().len(), 1);
         assert_eq!(delete_files(&dir, "*.txt").unwrap(), 1);
+        assert!(try_delete_file(dir.join("missing.txt"), 0).is_ok());
+        let temporary = dir.join("delete.txt");
+        std::fs::write(&temporary, b"x").unwrap();
+        try_delete_file(&temporary, 100).unwrap();
+        assert!(!temporary.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -483,6 +488,32 @@ pub fn find_subdirectories(root: impl AsRef<Path>) -> std::io::Result<Vec<PathBu
     out.sort();
     Ok(out)
 }
+/// Repete a exclusão durante `wait_time_ms`, como `TryDeleteFile`.
+/// Arquivo inexistente é considerado sucesso.
+pub fn try_delete_file(path: impl AsRef<Path>, wait_time_ms: u64) -> std::io::Result<()> {
+    use std::time::{Duration, Instant};
+    let path = path.as_ref();
+    if path.as_os_str().is_empty() || !path.exists() {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_millis(wait_time_ms);
+    loop {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                if Instant::now() >= deadline {
+                    return Err(error);
+                }
+                std::thread::sleep(
+                    Duration::from_millis(100)
+                        .min(deadline.saturating_duration_since(Instant::now())),
+                );
+            }
+        }
+    }
+}
+
 pub fn delete_files(root: impl AsRef<Path>, pattern: &str) -> std::io::Result<usize> {
     let files = find_files(root, pattern, false)?;
     let mut n = 0;
