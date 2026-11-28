@@ -6,7 +6,7 @@ Port independente e experimental de funcionalidades do Projeto ACBr. A fonte ori
 
 | Crate | Recorte implementado | Referência |
 | --- | --- | --- |
-| `acbr-dfe` | Validação do código de UF em documentos fiscais. | `ACBrDFeUtil.pas`, SVN r49417. |
+| `acbr-dfe` | Chaves de acesso, validações fiscais, protocolos/recibos, extração de campos, hashes CSRT, XML e consulta por tabela IBGE carregada pelo consumidor. | `ACBrDFeUtil.pas`, SVN r49417; dependências utilitárias r49422. Consulte a [revisão DFe](docs/ACBRDFE_REVIEW.md). |
 | `acbr-util` | Strings/codepages, funções base e compatibilidade, datas e fusos, XML/HTML, operações portáveis de arquivos e compressão ZLib, tabela Siscomex URF. APIs Delphi de listas usam `Vec`; APIs que dependem de hardware, GUI e frameworks Delphi estão mapeadas como incompatíveis ou pendentes. | Units `ACBrUtil.*.pas`, SVN snapshot r49422. |
 | `acbr-math` | Port das APIs de `ACBrUtil.Math`: arredondamento, comparação, bits, binário, BCD, endian, hexadecimal e escapes binários; inclui módulo 11. | `ACBrUtil.Math.pas` e `TACBrCalcDigito`, SVN r49422. |
 | `acbr-validador` | Todos os 17 tipos de validação, incluindo inscrição estadual por UF e e-mail; formatação e calculador de dígitos. | `ACBrValidador.pas`, SVN r49422. |
@@ -19,6 +19,7 @@ O componente oferece os 17 tipos, formatadores, calculador, opções e resultado
 
 ```toml
 [dependencies]
+acbr-dfe = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
 acbr-validador = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
 acbr-util = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
 ```
@@ -41,6 +42,15 @@ assert_eq!(string_to_float("1.234,56"), Ok(1234.56));
 assert_eq!(date_to_iso8601(25569.0).as_deref(), Some("1970-01-01"));
 let cp1252 = translate_string(&[0xD5], 1252, 858).unwrap();
 assert_eq!(cp1252, [0x80]); // CP858 -> CP1252
+```
+
+Exemplo DFe com `AAMM` e código numérico já definidos:
+
+```rust
+use acbr_dfe::{gerar_chave_acesso, validar_chave};
+
+let chave = gerar_chave_acesso(35, "2611", "11222333000181", 55, 1, 1, 1, 12345678, None).unwrap();
+assert!(validar_chave(&chave));
 ```
 
 As funções retornam `Result<(), ValidationError>`. A struct `Validador` permite selecionar tipo, documento, complemento, caracteres ignorados, ajuste de tamanho e vazio permitido; `validar_com_evento` recebe um callback Rust com a categoria de erro. Os valores de erro são categorias próprias de Rust, não as mensagens do ACBr. O recorte usa as opções padrão do componente: remove `.`, `/` e `-`, converte letras ASCII para maiúsculas, não completa o tamanho nem permite valor vazio. Não generalize essa API para todas as configurações possíveis do ACBr. Para CNS, a implementação rejeita explicitamente caracteres não ASCII para evitar falhas em limites UTF-8; a equivalência com a referência nesses casos não foi estabelecida.

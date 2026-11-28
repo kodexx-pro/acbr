@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Funções de documentos fiscais portadas do Projeto ACBr.
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
+extern crate alloc;
+
+pub mod util;
+pub use util::*;
 
 /// Reproduz `ValidarCodigoUF` de `ACBrDFeUtil.pas` na revisão registrada.
 ///

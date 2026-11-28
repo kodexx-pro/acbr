@@ -1,7 +1,6 @@
 # Atribuição
 
-Este projeto contém um port da função `ValidarCodigoUF` do Projeto ACBr, arquivo
-`Fontes/ACBrDFe/ACBrDFeUtil.pas`, mantido pelos autores e colaboradores do ACBr. O cabeçalho original registra Direitos Autorais Reservados © 2020 Daniel Simoes de Almeida.
+Este projeto contém um port parcial das rotinas portáveis de `ACBrDFeUtil.pas` do Projeto ACBr, mantido pelos autores e colaboradores do ACBr. O cabeçalho original registra Direitos Autorais Reservados © 2020 Daniel Simoes de Almeida.
 
 - Fonte oficial: https://svn.code.sf.net/p/acbr/code/trunk2
 - Espelho: https://github.com/kodexx-pro/acbr

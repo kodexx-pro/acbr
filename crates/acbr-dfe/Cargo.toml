@@ -5,4 +5,13 @@ edition = "2021"
 license = "LGPL-2.1-or-later"
 description = "Port incremental e rastreável de utilidades ACBr para documentos fiscais"
 
+[features]
+default = ["std"]
+std = ["acbr-util/std"]
+
 [dependencies]
+acbr-util = { path = "../acbr-util" }
+acbr-math = { path = "../acbr-math" }
+acbr-validador = { path = "../acbr-validador" }
+sha1 = { version = "0.10", default-features = false }
+base64 = "0.22"
