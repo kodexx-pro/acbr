@@ -134,3 +134,12 @@ As funções `CharIsAlpha`, `CharIsNum` e `CharIsAlphaNum` na origem contêm ref
 ### `Fontes/ACBrComum/ACBrUtil.Math.pas`
 
 Revisão SVN r49422, commit `9f42f9a3375cd11e369be1ecdcc570b7dcaff814`. O cabeçalho declara direitos autorais reservados © 2020 Daniel Simoes de Almeida e licença LGPL 2.1 ou posterior. A unit cita fontes adicionais nos comentários de `RoundABNT`, manipulação de bits e `IntToBin`; os créditos e referências constam no arquivo original.
+
+## Units utilitárias adicionais — snapshot SVN r49422
+
+O port Rust também contém adaptações de rotinas das units `ACBrUtil.Base.pas`, `ACBrUtil.Compatibilidade.pas`, `ACBrUtil.DateTime.pas`, `ACBrUtil.FilesIO.pas`, `ACBrUtil.XMLHTML.pas` e `ACBrUtil.Siscomex.TabelaURF.pas`, além das reexports da unit `ACBrUtil.pas`. Os cabeçalhos dessas fontes declaram LGPL 2.1 ou posterior e registram direitos autorais de Daniel Simoes de Almeida e colaboradores do Projeto ACBr; `TabelaURF` inclui contribuições identificadas no cabeçalho como Daniel Ostoic e Victor H Gonzales. Consulte as units originais no snapshot indicado para os créditos completos e as referências de algoritmos incorporados.
+
+- Fonte oficial: https://svn.code.sf.net/p/acbr/code/trunk2
+- Espelho versionado: https://github.com/kodexx-pro/acbr/tree/upstream/trunk2
+- Revisão/snapshot de referência: `r49422`
+- Os ports são independentes, não oficiais e não reproduzem a ABI Delphi.

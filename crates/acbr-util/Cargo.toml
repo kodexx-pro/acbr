@@ -7,3 +7,10 @@ description = "Recortes de utilidades do ACBr"
 
 [dependencies]
 encoding_rs = { version = "0.8.35", default-features = false, features = ["alloc"] }
+libm = { version = "0.2.16", default-features = false }
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
+
+[features]
+default = ["std"]
+std = ["dep:flate2", "dep:chrono"]

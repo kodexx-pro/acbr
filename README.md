@@ -7,19 +7,20 @@ Port independente e experimental de funcionalidades do Projeto ACBr. A fonte ori
 | Crate | Recorte implementado | Referência |
 | --- | --- | --- |
 | `acbr-dfe` | Validação do código de UF em documentos fiscais. | `ACBrDFeUtil.pas`, SVN r49417. |
-| `acbr-util` | Filtros e classificadores ASCII, padding, remoção e busca de substrings e preenchimento numérico. Inclui busca/remoção, quebra e união de strings, justificativa com separador e utilitários de linhas. Conversões ANSI dependentes de codepage e APIs baseadas em `TStringList` ainda não têm equivalente direto. | `ACBrUtil.Strings.pas`, SVN r49422. |
+| `acbr-util` | Strings/codepages, funções base e compatibilidade, datas e fusos, XML/HTML, operações portáveis de arquivos e compressão ZLib, tabela Siscomex URF. APIs Delphi de listas usam `Vec`; APIs que dependem de hardware, GUI e frameworks Delphi estão mapeadas como incompatíveis ou pendentes. | Units `ACBrUtil.*.pas`, SVN snapshot r49422. |
 | `acbr-math` | Port das APIs de `ACBrUtil.Math`: arredondamento, comparação, bits, binário, BCD, endian, hexadecimal e escapes binários; inclui módulo 11. | `ACBrUtil.Math.pas` e `TACBrCalcDigito`, SVN r49422. |
 | `acbr-validador` | Todos os 17 tipos de validação, incluindo inscrição estadual por UF e e-mail; formatação e calculador de dígitos. | `ACBrValidador.pas`, SVN r49422. |
 
 O componente oferece os 17 tipos, formatadores, calculador, opções e resultados detalhados com mensagem, documento, dígito e callback. A comparação cobre a revisão fixada do ACBr; paridade integral em todas as entradas e plataformas ainda não está demonstrada. Consulte a [revisão](docs/ACBRVALIDADOR_REVIEW.md).
 
-`acbr-util` agora inclui filtros e classificadores ASCII, padding, busca/remoção de substrings e preenchimento de zeros. Conversões ANSI para CP1252, Windows-1250 a 1258, Windows-874, CP437/850/852/866 e ISO-8859-1/2 estão disponíveis via `encoding_rs`; codepages DOS e interfaces `TStringList` não têm equivalente direto. As rotinas de lista recebem/retornam `Vec<String>`. As crates são `no_std`; `acbr-util` e `acbr-validador` usam `alloc`. O CI executa `cargo test` e verifica formatação em Linux e Windows a cada push e pull request. As suites de workspace rodam em Linux e Windows no CI; o port matemático também passou nos testes da VPS Linux ARM64. Os resultados são experimentais, sem homologação fiscal.
+`acbr-util` inclui as rotinas portáveis das units comuns. Conversões Unicode são UTF-8 no Rust; conversões ANSI aceitam codepage explícita e incluem CP1252, Windows-1250 a 1258/874, ISO-8859-1/2 e DOS 437/737/775/850/852/858/860/861/862/863/865/866. As APIs de lista usam coleções Rust. Recursos dependentes de hardware, interface gráfica, RTTI Delphi e wrappers FastReport/FPDF não são substituições binárias. A crate usa `std` por padrão; `--no-default-features` mantém disponível o núcleo `no_std`. Consulte a [revisão do port util](docs/ACBRUTIL_REVIEW.md) para a cobertura e as diferenças conhecidas. O port ainda é experimental e sem homologação fiscal.
 
 ## Uso
 
 ```toml
 [dependencies]
 acbr-validador = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
+acbr-util = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
 ```
 
 ```rust
@@ -29,6 +30,17 @@ assert!(validar_cpf("529.982.247-25").is_ok());
 assert!(validar_cnpj("11.222.333/0001-81").is_ok());
 assert!(validar_gtin("7894900011517").is_ok());
 assert!(validar_cep("88000-000", "SC").is_ok());
+```
+
+Exemplo de utilitários:
+
+```rust
+use acbr_util::{date_to_iso8601, string_to_float, translate_string};
+
+assert_eq!(string_to_float("1.234,56"), Ok(1234.56));
+assert_eq!(date_to_iso8601(25569.0).as_deref(), Some("1970-01-01"));
+let cp1252 = translate_string(&[0xD5], 1252, 858).unwrap();
+assert_eq!(cp1252, [0x80]); // CP858 -> CP1252
 ```
 
 As funções retornam `Result<(), ValidationError>`. A struct `Validador` permite selecionar tipo, documento, complemento, caracteres ignorados, ajuste de tamanho e vazio permitido; `validar_com_evento` recebe um callback Rust com a categoria de erro. Os valores de erro são categorias próprias de Rust, não as mensagens do ACBr. O recorte usa as opções padrão do componente: remove `.`, `/` e `-`, converte letras ASCII para maiúsculas, não completa o tamanho nem permite valor vazio. Não generalize essa API para todas as configurações possíveis do ACBr. Para CNS, a implementação rejeita explicitamente caracteres não ASCII para evitar falhas em limites UTF-8; a equivalência com a referência nesses casos não foi estabelecida.
