@@ -796,9 +796,10 @@ mod tests {
     fn modulo_checks_known_digits() {
         assert_eq!(modulo10("001905009"), Ok(5));
         assert_eq!(
-            modulo11_barcode("00190500954014481606906809350314337370000000100"),
-            Ok(1)
+            modulo11_barcode("0019373700000001000500940144816060680935031"),
+            Ok(3)
         );
+        assert!(validar_codigo_barras("00193373700000001000500940144816060680935031").unwrap());
     }
     #[test]
     fn creates_valid_44_digit_barcode_and_linha() {
