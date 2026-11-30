@@ -432,6 +432,63 @@ impl BankLayout for BancoBrasilLayout {
     }
 }
 
+/// Campo livre Banrisul (041), com chave ASBACE e DV duplo calculado conforme a unit ACBr.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BanrisulLayout {
+    pub codigo_emissao: char,
+    pub agencia: String,
+    pub codigo_cedente: String,
+    pub nosso_numero: String,
+}
+impl BankLayout for BanrisulLayout {
+    fn bank_code(&self) -> &str {
+        "041"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        if !matches!(self.codigo_emissao, '1' | '2') {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let base = format!(
+            "{}1{}{}{}40",
+            self.codigo_emissao,
+            numeric_field(&self.agencia, 4)?,
+            numeric_field(&self.codigo_cedente, 7)?,
+            numeric_field(&self.nosso_numero, 8)?
+        );
+        let dv = digitos_asbace(&base)?;
+        Ok(format!("{base}{dv}"))
+    }
+}
+fn digitos_asbace(value: &str) -> Result<String, BoletoError> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BoletoError::InvalidFreeField);
+    }
+    let mut sum = 0u32;
+    for (i, b) in value.bytes().rev().enumerate() {
+        let n = (b - b'0') as u32 * if i % 2 == 0 { 2 } else { 1 };
+        sum += n / 10 + n % 10;
+    }
+    let mut first = if sum % 10 == 0 { 0 } else { 10 - sum % 10 };
+    let second = loop {
+        let mut total = 0u32;
+        let with_first = format!("{value}{first}");
+        for (i, b) in with_first.bytes().rev().enumerate() {
+            total += (b - b'0') as u32 * (2 + (i % 6) as u32);
+        }
+        let remainder = total % 11;
+        if remainder == 1 {
+            first = (first + 1) % 10;
+            continue;
+        }
+        break if remainder > 1 {
+            11 - remainder
+        } else {
+            remainder
+        };
+    };
+    Ok(format!("{first}{second}"))
+}
+
 /// Campo livre do Asaas (461): prefixo fixo, Nosso Número com largura configurável e carteira.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsaasLayout {
@@ -915,6 +972,15 @@ mod tests {
             santander.free_field(&title).unwrap(),
             "9123456712345678901230001"
         );
+        let banrisul = BanrisulLayout {
+            codigo_emissao: '2',
+            agencia: "1234".into(),
+            codigo_cedente: "1234567".into(),
+            nosso_numero: "12345678".into(),
+        };
+        let banrisul_field = banrisul.free_field(&title).unwrap();
+        assert_eq!(banrisul_field.len(), 25);
+        assert!(banrisul_field.bytes().all(|b| b.is_ascii_digit()));
         let abc = AbcBrasilLayout {
             agencia: "1234".into(),
             carteira: "17".into(),

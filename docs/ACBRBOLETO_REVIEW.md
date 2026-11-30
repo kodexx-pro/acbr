@@ -4,13 +4,13 @@
 
 Fonte `Fontes/ACBrBoleto/ACBrBoleto.pas`, snapshot do espelho no commit `5501b101a917c819a4d57bd32a30fbe805590d7e` (SVN `trunk2`). O componente completo inclui 62 units de bancos, layouts CNAB 240/400, registro/consulta por web services, retornos bancários e renderizadores dependentes de frameworks gráficos.
 
-Este primeiro corte implementa em `crates/acbr-boleto` o núcleo comum independente de banco:
+A cobertura implementada até aqui em `crates/acbr-boleto` contém o núcleo comum e adaptadores parciais por banco:
 
 - Data gregoriana com validação, conversão e aritmética em dias.
 - Fator FEBRABAN conforme o algoritmo de `TACBrBancoClass.CalcularFatorVencimento`, com ciclo 1000–9999 e reset em 22/02/2025.
 - Módulo 10, módulo 11 do código de barras, código de barras de 44 dígitos e linha digitável de 47 dígitos.
 - Estruturas comuns de título e pagador com validação básica.
-- Trait `BankLayout` para campo livre específico da instituição, com adaptadores de campo livre para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104), Sicoob (756), ABC Brasil (246), Asaas (461), BS2 (218) e C6 (336).
+- Trait `BankLayout` para campo livre específico da instituição, com adaptadores de campo livre para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104), Banrisul (041), Sicoob (756), ABC Brasil (246), Asaas (461), BS2 (218) e C6 (336).
 - Escrita de registros por posições com controle de largura, alinhamento, preenchimento, sobreposição e ASCII.
 - Montagem estrutural de arquivos CNAB com registros de cabeçalho, detalhe e trailer em 240 ou 400 posições, validação de ordem/comprimento e finais de linha CRLF. Esse contêiner não gera os registros bancários.
 
