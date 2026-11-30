@@ -74,6 +74,8 @@ pub enum BoletoError {
     InvalidState,
     InvalidPostalCode,
     InvalidRecordField,
+    InvalidCnabRecord,
+    InvalidCnabOrder,
 }
 impl fmt::Display for BoletoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -683,6 +685,82 @@ impl FixedWidthRecord {
         Ok(out.into_iter().collect())
     }
 }
+
+/// Montador estrutural de arquivos CNAB. O conteúdo dos registros é sempre específico do banco.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CnabRecordWidth {
+    Cnab240,
+    Cnab400,
+}
+impl CnabRecordWidth {
+    pub fn bytes(self) -> usize {
+        match self {
+            Self::Cnab240 => 240,
+            Self::Cnab400 => 400,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CnabFileBuilder {
+    width: CnabRecordWidth,
+    header: Option<String>,
+    details: Vec<String>,
+    trailer: Option<String>,
+}
+impl CnabFileBuilder {
+    pub fn new(width: CnabRecordWidth) -> Self {
+        Self {
+            width,
+            header: None,
+            details: Vec::new(),
+            trailer: None,
+        }
+    }
+    fn validate_record(&self, record: &str) -> Result<(), BoletoError> {
+        if record.len() != self.width.bytes() || !record.is_ascii() {
+            Err(BoletoError::InvalidCnabRecord)
+        } else {
+            Ok(())
+        }
+    }
+    pub fn set_header(&mut self, record: &str) -> Result<(), BoletoError> {
+        if self.header.is_some() || !self.details.is_empty() || self.trailer.is_some() {
+            return Err(BoletoError::InvalidCnabOrder);
+        }
+        self.validate_record(record)?;
+        self.header = Some(record.into());
+        Ok(())
+    }
+    pub fn push_detail(&mut self, record: &str) -> Result<(), BoletoError> {
+        if self.header.is_none() || self.trailer.is_some() {
+            return Err(BoletoError::InvalidCnabOrder);
+        }
+        self.validate_record(record)?;
+        self.details.push(record.into());
+        Ok(())
+    }
+    pub fn set_trailer(&mut self, record: &str) -> Result<(), BoletoError> {
+        if self.header.is_none() || self.trailer.is_some() {
+            return Err(BoletoError::InvalidCnabOrder);
+        }
+        self.validate_record(record)?;
+        self.trailer = Some(record.into());
+        Ok(())
+    }
+    pub fn finish(self) -> Result<String, BoletoError> {
+        let header = self.header.ok_or(BoletoError::InvalidCnabOrder)?;
+        let trailer = self.trailer.ok_or(BoletoError::InvalidCnabOrder)?;
+        let mut all = Vec::with_capacity(self.details.len() + 2);
+        all.push(header);
+        all.extend(self.details);
+        all.push(trailer);
+        Ok(all.join("\r\n") + "\r\n")
+    }
+    pub fn detail_count(&self) -> usize {
+        self.details.len()
+    }
+}
+
 fn format_field(value: &str, width: usize, right: bool, pad: char) -> String {
     let chars: Vec<char> = value.chars().collect();
     let gap = width - chars.len();
@@ -773,6 +851,22 @@ mod tests {
             record.set(9, 4, "FAIL", false, ' '),
             Err(BoletoError::InvalidRecordField)
         );
+    }
+    #[test]
+    fn assembles_cnab_240_with_order_and_fixed_record_width() {
+        let mut file = CnabFileBuilder::new(CnabRecordWidth::Cnab240);
+        let detail = "D".repeat(240);
+        assert_eq!(
+            file.push_detail(&detail),
+            Err(BoletoError::InvalidCnabOrder)
+        );
+        file.set_header(&"H".repeat(240)).unwrap();
+        file.push_detail(&detail).unwrap();
+        assert_eq!(file.detail_count(), 1);
+        file.set_trailer(&"T".repeat(240)).unwrap();
+        let output = file.finish().unwrap();
+        assert_eq!(output.matches("\r\n").count(), 3);
+        assert_eq!(output.lines().count(), 3);
     }
     #[test]
     fn builds_major_bank_free_fields() {

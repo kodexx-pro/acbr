@@ -11,7 +11,8 @@ Este primeiro corte implementa em `crates/acbr-boleto` o núcleo comum independe
 - Módulo 10, módulo 11 do código de barras, código de barras de 44 dígitos e linha digitável de 47 dígitos.
 - Estruturas comuns de título e pagador com validação básica.
 - Trait `BankLayout` para campo livre específico da instituição, com adaptadores de campo livre para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104), Sicoob (756), ABC Brasil (246), Asaas (461), BS2 (218) e C6 (336).
-- Escrita de registros por posições com controle de largura, alinhamento e preenchimento.
+- Escrita de registros por posições com controle de largura, alinhamento, preenchimento, sobreposição e ASCII.
+- Montagem estrutural de arquivos CNAB com registros de cabeçalho, detalhe e trailer em 240 ou 400 posições, validação de ordem/comprimento e finais de linha CRLF. Esse contêiner não gera os registros bancários.
 
 ## Estado de compatibilidade
 
