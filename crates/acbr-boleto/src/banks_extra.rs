@@ -783,3 +783,366 @@ mod tests {
         );
     }
 }
+
+/// Banco Pense Bank (001), conforme ACBrBancoPenseBank, que herda as regras
+/// de convênio/nosso número do Banco do Brasil e substitui os campos impressos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PenseBankLayout {
+    pub convenio: String,
+    pub agencia: String,
+    pub conta: String,
+    pub carteira: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PenseBankError {
+    MissingAgreement,
+    MissingWallet,
+    InvalidAmount,
+    InvalidFreeField,
+    InvalidBarcode,
+}
+
+impl fmt::Display for PenseBankError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for PenseBankError {}
+
+impl PenseBankLayout {
+    pub const DIGITO: u8 = 9;
+    pub const NOME: &'static str = "Pense Bank";
+    pub const CODIGO_BANCO: &'static str = "001";
+    pub const TAMANHO_MAXIMO_NOSSO_NUMERO: usize = 0;
+    pub const TAMANHO_CONTA: usize = 12;
+    pub const TAMANHO_AGENCIA: usize = 4;
+    pub const TAMANHO_CARTEIRA: usize = 2;
+    pub const CODIGOS_MORA_ACEITOS: &'static str = "0123";
+
+    /// Equivale a `CalcularTamMaximoNossoNumero` herdado de `ACBrBancoBrasil`.
+    pub fn tamanho_maximo_nosso_numero(
+        &self,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<usize, PenseBankError> {
+        let convenio = self.convenio.trim();
+        let carteira = carteira.trim();
+        if convenio.is_empty() {
+            return Err(PenseBankError::MissingAgreement);
+        }
+        if carteira.is_empty() {
+            return Err(PenseBankError::MissingWallet);
+        }
+        let convenio_len = convenio.len();
+        if nosso_numero.trim().len() > 10
+            && ((convenio_len == 6 && matches!(carteira, "16" | "18"))
+                || (convenio_len == 7 && matches!(carteira, "17" | "18")))
+        {
+            Ok(17)
+        } else if convenio_len <= 4 {
+            Ok(7)
+        } else if (convenio_len > 4 && convenio_len < 6)
+            || (convenio_len == 6 && matches!(carteira, "12" | "15" | "17" | "18"))
+        {
+            Ok(5)
+        } else if convenio_len == 6 {
+            Ok(11)
+        } else if convenio_len == 7 {
+            Ok(10)
+        } else {
+            Ok(10)
+        }
+    }
+
+    /// Equivale ao `FormataNossoNumero` do BB, com o prefixo adicional `000` do Pense.
+    pub fn formatar_nosso_numero(
+        &self,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<String, PenseBankError> {
+        let convenio = self.convenio.as_str();
+        let max = self.tamanho_maximo_nosso_numero(carteira, nosso_numero)?;
+        let formatted = if matches!(carteira, "16" | "18") && convenio.len() == 6 && max == 17 {
+            pad_left(nosso_numero, 17)
+        } else if convenio.len() <= 4 {
+            format!("{}{}", pad_left(convenio, 4), pad_left(nosso_numero, 7))
+        } else if convenio.len() <= 6 {
+            format!("{}{}", pad_left(convenio, 6), pad_left(nosso_numero, 5))
+        } else {
+            let suffix = if nosso_numero.len() > 10 {
+                &nosso_numero[nosso_numero.len() - 10..]
+            } else {
+                nosso_numero
+            };
+            format!("{}{}", pad_left(convenio, 7), suffix)
+        };
+        Ok(format!("000{formatted}"))
+    }
+
+    /// DV módulo 11 do nosso número, herdado do Banco do Brasil.
+    pub fn digito_nosso_numero(
+        &self,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<char, PenseBankError> {
+        let formatted = self.formatar_nosso_numero(carteira, nosso_numero)?;
+        let sum: u32 = formatted
+            .bytes()
+            .rev()
+            .enumerate()
+            .map(|(i, b)| {
+                let weight = 2 + (i % 8) as u32;
+                u32::from(b.saturating_sub(b'0')) * weight
+            })
+            .sum();
+        // TACBrBancoBrasil devolve Modulo.ModuloFinal (o resto), não DigitoFinal.
+        let remainder = sum % 11;
+        Ok(if remainder >= 10 {
+            'X'
+        } else {
+            char::from(b'0' + remainder as u8)
+        })
+    }
+
+    /// Campo impresso do nosso número (`000` + campo BB, incluindo DV quando aplicável).
+    pub fn montar_campo_nosso_numero(
+        &self,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<String, PenseBankError> {
+        let formatted = self.formatar_nosso_numero(carteira, nosso_numero)?;
+        let max = self.tamanho_maximo_nosso_numero(carteira, nosso_numero)?;
+        if (self.convenio.len() == 6 && max == 17) || self.convenio.len() == 7 {
+            Ok(formatted)
+        } else {
+            Ok(format!(
+                "{formatted}-{}",
+                self.digito_nosso_numero(carteira, nosso_numero)?
+            ))
+        }
+    }
+
+    pub fn montar_campo_carteira(&self) -> &str {
+        &self.carteira
+    }
+
+    /// Repete `Trim(Agencia) + '/' + IntToStr(StrToIntDef(Conta, 0))` da unit Delphi.
+    pub fn montar_campo_codigo_cedente(&self) -> String {
+        let conta = self.conta.trim().parse::<i32>().unwrap_or(0);
+        format!("{}/{}", self.agencia.trim(), conta)
+    }
+
+    fn free_field_for(&self, title: &Titulo) -> Result<String, PenseBankError> {
+        let formatted = self.formatar_nosso_numero(&title.carteira, &title.nosso_numero)?;
+        let nn = &formatted[3..]; // `Copy(ANossoNumero, 4, ...)` do Pascal.
+        let max = self.tamanho_maximo_nosso_numero(&title.carteira, &title.nosso_numero)?;
+        let field = if matches!(title.carteira.as_str(), "16" | "18")
+            && self.convenio.len() == 6
+            && max == 17
+        {
+            format!("{}{}21", self.convenio, nn)
+        } else {
+            format!(
+                "{}{}{}{}{}",
+                if self.convenio.len() == 7 {
+                    "000000"
+                } else {
+                    ""
+                },
+                nn,
+                if self.convenio.len() < 7 {
+                    numeric_field(&digits(&self.agencia), 4)
+                        .map_err(|_| PenseBankError::InvalidFreeField)?
+                } else {
+                    String::new()
+                },
+                if self.convenio.len() < 7 {
+                    let account = digits(&self.conta).parse::<i32>().unwrap_or(0);
+                    format!("{account:08}")
+                } else {
+                    String::new()
+                },
+                title.carteira,
+            )
+        };
+        if field.len() != 25 || !field.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(PenseBankError::InvalidFreeField);
+        }
+        Ok(field)
+    }
+
+    /// Código de barras com DV FEBRABAN, arredondando centavos como `Math.Round` do Delphi.
+    pub fn montar_codigo_barras(&self, title: &Titulo) -> Result<String, PenseBankError> {
+        if !title.valor.is_finite() || title.valor < 0.0 || title.valor > 99_999_999.99 {
+            return Err(PenseBankError::InvalidAmount);
+        }
+        let free = self.free_field_for(title)?;
+        let cents = round_ties_even_positive(title.valor * 100.0) as u64;
+        if cents > 9_999_999_999 {
+            return Err(PenseBankError::InvalidAmount);
+        }
+        let first = format!(
+            "{}9{}{:010}{}",
+            Self::CODIGO_BANCO,
+            fator_vencimento(title.vencimento),
+            cents,
+            free
+        );
+        let dv = super::modulo11_barcode(&first).map_err(|_| PenseBankError::InvalidBarcode)?;
+        Ok(format!(
+            "{}{}{}",
+            &first[..4],
+            char::from(b'0' + dv),
+            &first[4..]
+        ))
+    }
+}
+
+impl BankLayout for PenseBankLayout {
+    fn bank_code(&self) -> &str {
+        Self::CODIGO_BANCO
+    }
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+        self.free_field_for(title)
+            .map_err(|_| BoletoError::InvalidFreeField)
+    }
+    fn barcode(&self, title: &Titulo) -> Result<String, BoletoError> {
+        self.montar_codigo_barras(title)
+            .map_err(|error| match error {
+                PenseBankError::InvalidBarcode => BoletoError::InvalidBarcode,
+                _ => BoletoError::InvalidFreeField,
+            })
+    }
+}
+
+fn pad_left(value: &str, width: usize) -> String {
+    if value.len() >= width {
+        value.to_owned()
+    } else {
+        format!("{:0>width$}", value, width = width)
+    }
+}
+
+#[cfg(test)]
+mod pense_bank_tests {
+    use super::*;
+    use crate::{Date, Pagador};
+
+    fn layout(convenio: &str, carteira: &str) -> PenseBankLayout {
+        PenseBankLayout {
+            convenio: convenio.into(),
+            agencia: "1234".into(),
+            conta: "00123456".into(),
+            carteira: carteira.into(),
+        }
+    }
+    fn title(carteira: &str, nn: &str) -> Titulo {
+        Titulo {
+            nosso_numero: nn.into(),
+            numero_documento: "DOC-1".into(),
+            especie: "DM".into(),
+            aceite: false,
+            data_documento: None,
+            data_processamento: None,
+            vencimento: Date::new(2026, 12, 1).unwrap(),
+            valor: 123.455,
+            carteira: carteira.into(),
+            instrucoes: vec![],
+            pagador: Pagador {
+                nome: "Pagador".into(),
+                documento: "12345678901".into(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn metadata_and_printed_fields_match_source_unit() {
+        let l = layout("123", "17");
+        assert_eq!(l.bank_code(), "001");
+        assert_eq!(l.montar_campo_carteira(), "17");
+        assert_eq!(l.montar_campo_codigo_cedente(), "1234/123456");
+        assert_eq!(
+            l.montar_campo_nosso_numero("17", "42").unwrap(),
+            "00001230000042-6"
+        );
+    }
+
+    #[test]
+    fn all_agreement_width_rules_format_and_build_44_digit_barcode() {
+        for (agreement, wallet, nn) in [
+            ("1234", "17", "8"),
+            ("12345", "12", "8"),
+            ("123456", "11", "8"),
+            ("1234567", "17", "1234567890"),
+        ] {
+            let l = layout(agreement, wallet);
+            let title = title(wallet, nn);
+            assert_eq!(
+                l.formatar_nosso_numero(wallet, nn).unwrap().len(),
+                3 + if agreement.len() <= 4 {
+                    11
+                } else if agreement.len() <= 6 {
+                    11
+                } else {
+                    17
+                }
+            );
+            assert_eq!(l.montar_codigo_barras(&title).unwrap().len(), 44);
+        }
+    }
+
+    #[test]
+    fn special_long_number_wallets_16_and_18_use_17_digit_free_field() {
+        for wallet in ["16", "18"] {
+            let l = layout("123456", wallet);
+            let title = title(wallet, "1234567890123");
+            assert_eq!(
+                l.tamanho_maximo_nosso_numero(wallet, &title.nosso_numero),
+                Ok(17)
+            );
+            assert_eq!(l.montar_codigo_barras(&title).unwrap().len(), 44);
+        }
+    }
+
+    #[test]
+    fn inherited_bb_dv_returns_modulo_remainder_and_x_for_ten() {
+        let l = layout("1", "17");
+        assert_eq!(l.digito_nosso_numero("17", "42"), Ok('3'));
+        assert_eq!(l.digito_nosso_numero("17", "6"), Ok('X'));
+    }
+
+    #[test]
+    fn amount_rounding_matches_delphi_bankers_rounding() {
+        let l = layout("1234", "17");
+        let mut t = title("17", "8");
+        t.valor = 123.445;
+        let barcode = l.montar_codigo_barras(&t).unwrap();
+        assert_eq!(&barcode[9..19], "0000012344");
+        assert!(crate::validar_codigo_barras(&barcode).unwrap());
+    }
+
+    #[test]
+    fn constructor_metadata_matches_pense_bank_unit() {
+        assert_eq!(PenseBankLayout::DIGITO, 9);
+        assert_eq!(PenseBankLayout::NOME, "Pense Bank");
+        assert_eq!(PenseBankLayout::TAMANHO_MAXIMO_NOSSO_NUMERO, 0);
+        assert_eq!(PenseBankLayout::TAMANHO_CONTA, 12);
+        assert_eq!(PenseBankLayout::TAMANHO_AGENCIA, 4);
+        assert_eq!(PenseBankLayout::TAMANHO_CARTEIRA, 2);
+        assert_eq!(PenseBankLayout::CODIGOS_MORA_ACEITOS, "0123");
+    }
+
+    #[test]
+    fn agreement_and_wallet_requirements_are_reported() {
+        assert_eq!(
+            layout("", "17").tamanho_maximo_nosso_numero("17", "1"),
+            Err(PenseBankError::MissingAgreement)
+        );
+        assert_eq!(
+            layout("1234", "").tamanho_maximo_nosso_numero("", "1"),
+            Err(PenseBankError::MissingWallet)
+        );
+    }
+}

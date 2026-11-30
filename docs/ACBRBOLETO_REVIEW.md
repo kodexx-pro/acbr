@@ -2,15 +2,47 @@
 
 ## Referência e cobertura deste corte
 
-Fonte comum `Fontes/ACBrBoleto/ACBrBoleto.pas`, snapshot do espelho no commit `5501b101a917c819a4d57bd32a30fbe805590d7e`; regras BB CNAB 400 conferidas em `Fontes/ACBrBoleto/ACBrBancoBrasil.pas`, commit `de08b44cb752a83a4b1b103662e36e12b0d7b61f` (SVN `trunk2`). As regras de campo livre e DV do Sicredi foram conferidas em `Fontes/ACBrBoleto/ACBrBancoSicredi.pas`, commit `9cfaf618bfa1c0a492476c6856bb3867a1fdaa4b`.
+Fonte comum `Fontes/ACBrBoleto/ACBrBoleto.pas`, snapshot do espelho no commit `5501b101a917c819a4d57bd32a30fbe805590d7e`; regras BB CNAB 400 conferidas em `Fontes/ACBrBoleto/ACBrBancoBrasil.pas`, commit `de08b44cb752a83a4b1b103662e36e12b0d7b61f` (SVN `trunk2`). As regras de campo livre e DV do Sicredi foram conferidas em `Fontes/ACBrBoleto/ACBrBancoSicredi.pas`, commit `9cfaf618bfa1c0a492476c6856bb3867a1fdaa4b`. A unit Pense Bank foi conferida em `Fontes/ACBrBoleto/ACBrBancoPenseBank.pas`, commit `71779fc8a364f5e4f10670c4c291b719fe7bc094`.
 
-O port é acompanhado por unit, não pela quantidade de layouts. Neste corte, três units têm port integral: `ACBrBoletoConversao.pas`, `ACBrBancoCora.pas` e `ACBrBoletoWS.URL.pas`. As outras 23 units bancárias listadas mais abaixo contêm rotinas específicas parciais; não são consideradas units concluídas.
+O port é acompanhado por unit, não pela quantidade de layouts. Neste corte, quatro units têm port integral: `ACBrBoletoConversao.pas`, `ACBrBancoCora.pas`, `ACBrBancoPenseBank.pas` e `ACBrBoletoWS.URL.pas`. Outras 23 units bancárias contêm rotinas específicas parciais; não são consideradas units concluídas.
 
 ## Units portadas integralmente
 
 - `ACBrBoletoConversao.pas`: enums, conversões declaradas, constantes e tabela EBCDIC estão cobertos. A diferença de contrato das conversões inválidas está registrada abaixo.
 - `ACBrBancoCora.pas`: construtor/metadados, código do cedente, nosso número e código de barras portados. Os cabeçalhos de remessa 240/400 e leitores de retorno 240/400 retornam os mesmos erros de “método não implementado” que a unit Pascal. Não há remessa ou retorno funcional nessa unit de origem.
+- `ACBrBancoPenseBank.pas`: metadados do construtor, regras herdadas de convênio e formatação/DV do nosso número, código de barras com campo livre, carteira e código do cedente impressos. Os requisitos de convênio/carteira vazios são erros tipados. O escopo termina na unit e nos métodos herdados que ela usa; não torna CNAB, retorno ou web service do Banco do Brasil/Pense completos.
 - `ACBrBoletoWS.URL.pas`: contexto de ambiente consultado dinamicamente, três propriedades de URL, `SetPathURI`, `Clear`, concatenação sem normalização de barras e erro quando a URL do ambiente está vazia.
+
+### API portável do Pense Bank
+
+`PenseBankLayout` fornece `formatar_nosso_numero`, `digito_nosso_numero`, `tamanho_maximo_nosso_numero`, `montar_campo_nosso_numero`, `montar_campo_carteira`, `montar_campo_codigo_cedente` e `montar_codigo_barras`, além de implementar `BankLayout` para uso com `EmissorBoleto`. O struct recebe convênio, agência, conta e carteira. `PenseBankError` explicita convênio/carteira ausentes, valor/campo inválido e erro de código de barras. O DV do nosso número reproduz o `ModuloFinal` que a unit BB retorna; o DV geral do código de barras usa a regra FEBRABAN comum.
+
+```rust
+use acbr_boleto::{BankLayout, Date, Pagador, PenseBankLayout, Titulo};
+
+let bank = PenseBankLayout {
+    convenio: "123456".into(),
+    agencia: "1234".into(),
+    conta: "12345678".into(),
+    carteira: "16".into(),
+};
+let title = Titulo {
+    nosso_numero: "1234567890123".into(),
+    numero_documento: "DOC-1".into(),
+    especie: "DM".into(),
+    aceite: false,
+    data_documento: None,
+    data_processamento: None,
+    vencimento: Date::new(2026, 12, 1)?,
+    valor: 123.45,
+    carteira: "16".into(),
+    instrucoes: vec![],
+    pagador: Pagador { nome: "Pagador".into(), documento: "12345678901".into(), ..Default::default() },
+};
+let barcode = bank.barcode(&title)?;
+assert_eq!(barcode.len(), 44);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 ## Núcleo comum e units bancárias parciais
 
@@ -22,14 +54,14 @@ A cobertura de rotinas nos demais bancos contém o núcleo comum e os adaptadore
 - Módulo 10, módulo 11 do código de barras, código de barras de 44 dígitos e linha digitável de 47 dígitos.
 - Estruturas comuns de título e pagador com validação básica.
 - Cálculos comuns do componente: percentual e valor de desconto com arredondamento ABNT, além das mensagens padrão de desconto, abatimento, limite de pagamento, juros/mora, multa, negativação e protesto. `PrazoInstrucao` sincroniza vencimento, data e dias corridos/úteis, como os setters de `TACBrTitulo`; os feriados bancários ainda não são considerados.
-- Trait BankLayout para campo livre específico da instituição, com adaptadores para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104), Banrisul (041), Sicoob (756), ABC Brasil (246), Asaas (461), BS2 (218), C6 (336), Sicredi (748), Alfa (025), BTG Pactual (208), Credisan (089), Fibra (224), Industrial do Brasil (604), Pefisa (174), Unicred RS (091) e Vórtx (310), Cora (403), QI Tech (329), UY3 (457) e Unicred SC (237). As units QI Tech e UY3 herdam regras Bradesco; a QI mantém os metadados de DV, tamanhos e troca case-insensitive da marca nos motivos de rejeição. Unicred SC herda Unicred RS, mas define código bancário 237, campo livre com agência/carteira/nosso número/conta e mapeamento de espécie documental. Para o Sicredi também estão portados o cálculo do DV do nosso número e do campo livre em casos com emissão pelo cedente ou pelo banco. Para o Banco do Brasil também há formatação do nosso número por convênio/carteira e DV módulo 11; a regra especial Banco do Brasil API não foi portada.
+- Trait BankLayout para campo livre específico da instituição, com adaptadores para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104), Banrisul (041), Sicoob (756), ABC Brasil (246), Asaas (461), BS2 (218), C6 (336), Sicredi (748), Alfa (025), BTG Pactual (208), Credisan (089), Fibra (224), Industrial do Brasil (604), Pefisa (174), Unicred RS (091) e Vórtx (310), Cora (403), Pense Bank (001), QI Tech (329), UY3 (457) e Unicred SC (237). As units QI Tech e UY3 herdam regras Bradesco; a QI mantém os metadados de DV, tamanhos e troca case-insensitive da marca nos motivos de rejeição. Unicred SC herda Unicred RS, mas define código bancário 237, campo livre com agência/carteira/nosso número/conta e mapeamento de espécie documental. Para o Sicredi também estão portados o cálculo do DV do nosso número e do campo livre em casos com emissão pelo cedente ou pelo banco. Para o Banco do Brasil também há formatação do nosso número por convênio/carteira e DV módulo 11; a regra especial Banco do Brasil API não foi portada. O adaptador Pense Bank cobre as regras de sua unit, incluindo o prefixo `000`, carteira 16/18 com convênio de seis dígitos, arredondamento bancário do valor e a formatação impressa.
 - `ACBrBoletoWS.URL.pas` está completa, com URLs por ambiente e concatenação de `PathURI` igual à fonte. O cliente OAuth `client_credentials` tem transporte injetável, Basic padrão, headers customizáveis, scope obrigatório, query/payload e cache de token, mas ainda é parcial: faltam execução HTTP, certificados, JWT, callbacks/hooks e os clientes REST/SOAP/endpoints bancários.
 - Escrita de registros por posições com controle de largura, alinhamento, preenchimento, sobreposição e ASCII.
 - Montagem estrutural de arquivos CNAB com registros de cabeçalho, detalhe e trailer em 240 ou 400 posições, validação de ordem/comprimento e finais de linha CRLF. Há agora um gerador básico de remessa CNAB 400 do Banco do Brasil: header, detalhe, registro tipo 5 de multa, e-mail opcional e trailer, incluindo convênio de até 6 dígitos e convênio maior que 6 dígitos. O detalhe também inclui o indicador e a mensagem de avalista quando fornecidos. Também há parser do retorno CNAB 400 do BB para header, títulos tipo 1/7, código bruto do motivo, descrição dos códigos de ocorrência CNAB 400, valores e datas. Para o BB CNAB 240, há gerador de cabeçalhos, segmentos P/Q/R, segmento S para e-mail e trailers do lote/arquivo; o parser de retorno lê cabeçalho, segmentos T/U, motivos brutos, valores e datas. Para o Sicredi, geração do código de barras usa o campo livre bancário calculado.
 
 ## Estado de compatibilidade
 
-Os métodos genéricos de fator, DV e montagem da fonte Pascal foram usados como referência. Entre as 62 units bancárias, uma está portada integralmente (`ACBrBancoCora.pas`, no escopo que a própria unit implementa); 23 têm apenas rotinas parciais e 38 ainda não têm port específico. A lista de `BankLayout` não significa port completo de CNAB, retorno, WS ou impressão. A formatação/DV do nosso número foi implementada só para o recorte comum do Banco do Brasil. Faltam regras específicas das demais carteiras e convênios; o Sicredi ainda não tem CNAB ou retorno portados, paridade integral de CNAB 240 do BB (campos e instruções avançadas), layouts CNAB 240/400 e parsers de retorno das outras instituições e mapeamentos de motivo de rejeição do BB, integrações REST/SOAP por banco, OAuth com JWT/certificados e hooks, renderizadores PDF/relatórios e APIs Delphi para componentes/ABI. O gerador BB CNAB 400 cobre apenas um recorte: ocorrência e espécie são fornecidas como códigos, instruções especiais de protesto/baixa e validações/homologação do manual não têm paridade total com a unit Pascal.
+Os métodos genéricos de fator, DV e montagem da fonte Pascal foram usados como referência. Entre as 62 units bancárias, duas estão portadas integralmente (`ACBrBancoCora.pas` e `ACBrBancoPenseBank.pas`, cada uma no escopo que implementa/herda); 23 têm apenas rotinas parciais e 37 ainda não têm port específico. A lista de `BankLayout` não significa port completo de CNAB, retorno, WS ou impressão. A formatação/DV do nosso número foi implementada só para o recorte comum do Banco do Brasil. Faltam regras específicas das demais carteiras e convênios; o Sicredi ainda não tem CNAB ou retorno portados, paridade integral de CNAB 240 do BB (campos e instruções avançadas), layouts CNAB 240/400 e parsers de retorno das outras instituições e mapeamentos de motivo de rejeição do BB, integrações REST/SOAP por banco, OAuth com JWT/certificados e hooks, renderizadores PDF/relatórios e APIs Delphi para componentes/ABI. O gerador BB CNAB 400 cobre apenas um recorte: ocorrência e espécie são fornecidas como códigos, instruções especiais de protesto/baixa e validações/homologação do manual não têm paridade total com a unit Pascal.
 
 Por esse motivo, a crate não deve ser usada para emitir cobranças de produção como se tivesse paridade bancária. Para integração real, cada banco deve ser portado e validado contra seu manual vigente e casos oficiais antes de homologação. O `FixedWidthRecord` oferece uma base para construir registros, mas não é por si só um layout CNAB homologado.
 
