@@ -418,11 +418,14 @@ pub struct Uy3Layout {
     pub nosso_numero: String,
     pub conta: String,
 }
-impl BankLayout for Uy3Layout {
-    fn bank_code(&self) -> &str {
-        "457"
-    }
-    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+impl Uy3Layout {
+    pub const DIGITO: u8 = 2;
+    pub const NOME: &'static str = "UY3";
+    pub const CODIGO_BANCO: &'static str = "457";
+    pub const TAMANHO_MAXIMO_NOSSO_NUMERO: usize = 11;
+
+    /// Os métodos operacionais da classe Delphi são herdados de TACBrBancoBradesco.
+    pub fn campo_livre(&self, title: &Titulo) -> Result<String, BoletoError> {
         BradescoLayout {
             agencia: self.agencia.clone(),
             carteira: self.carteira.clone(),
@@ -430,6 +433,14 @@ impl BankLayout for Uy3Layout {
             conta: self.conta.clone(),
         }
         .free_field(title)
+    }
+}
+impl BankLayout for Uy3Layout {
+    fn bank_code(&self) -> &str {
+        Self::CODIGO_BANCO
+    }
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+        self.campo_livre(title)
     }
 }
 
@@ -442,6 +453,15 @@ pub struct QiTechLayout {
     pub conta: String,
 }
 impl QiTechLayout {
+    pub const NOME: &'static str = "QI SCD";
+    pub const TAMANHO_MAXIMO_NOSSO_NUMERO: usize = 11;
+
+    pub const fn nome(&self) -> &'static str {
+        Self::NOME
+    }
+    pub const fn tamanho_maximo_nosso_numero(&self) -> usize {
+        Self::TAMANHO_MAXIMO_NOSSO_NUMERO
+    }
     pub const fn digito_banco(&self) -> u8 {
         2
     }
@@ -602,7 +622,12 @@ mod tests {
             qi.free_field(&title).unwrap()
         );
         assert_eq!(uy3.bank_code(), "457");
+        assert_eq!(Uy3Layout::DIGITO, 2);
+        assert_eq!(Uy3Layout::NOME, "UY3");
+        assert_eq!(Uy3Layout::TAMANHO_MAXIMO_NOSSO_NUMERO, 11);
         assert_eq!(qi.bank_code(), "329");
+        assert_eq!(qi.nome(), "QI SCD");
+        assert_eq!(qi.tamanho_maximo_nosso_numero(), 11);
         assert_eq!(qi.digito_banco(), 2);
         assert_eq!(qi.tamanho_agencia(), 4);
         assert_eq!(qi.tamanho_conta(), 7);
