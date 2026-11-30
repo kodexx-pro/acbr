@@ -107,15 +107,13 @@ fn next_workday(mut date: Date) -> Result<Date, BoletoError> {
     Ok(date)
 }
 fn working_days_between(start: Date, end: Date) -> Result<i64, BoletoError> {
-    let delta = end.days_since(start);
-    if delta == 0 {
+    if end.days_since(start) <= 0 {
         return Ok(0);
     }
-    let direction = delta.signum();
     let mut current = start;
     let mut count = 0;
-    for _ in 0..delta.abs() {
-        current = current.add_days(direction)?;
+    while current.days_since(end) < 0 {
+        current = current.add_days(1)?;
         if is_workday(current) {
             count += 1;
         }
@@ -458,6 +456,13 @@ mod tests {
             .set_vencimento(Date::new(2026, 11, 26).unwrap())
             .unwrap();
         assert_eq!(deadline.dias(), 4);
+        deadline
+            .set_data(Some(Date::new(2026, 11, 25).unwrap()))
+            .unwrap();
+        assert_eq!(deadline.dias(), 0);
+        deadline
+            .set_data(Some(Date::new(2026, 12, 2).unwrap()))
+            .unwrap();
 
         deadline.set_tipo_dias(TipoDiasInstrucao::Corridos).unwrap();
         assert_eq!(deadline.data(), Some(Date::new(2026, 11, 30).unwrap()));
