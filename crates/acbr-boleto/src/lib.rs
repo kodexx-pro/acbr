@@ -290,6 +290,102 @@ pub trait BankLayout {
     }
 }
 
+fn numeric_field(value: &str, width: usize) -> Result<String, BoletoError> {
+    if !value.bytes().all(|b| b.is_ascii_digit()) || value.len() > width {
+        return Err(BoletoError::InvalidFreeField);
+    }
+    Ok(format!("{:0>width$}", value, width = width))
+}
+/// Campo livre do Itaú (341), conforme TACBrBancoItau.DefineCampoLivreCodigoBarras.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItauLayout {
+    pub carteira: String,
+    pub nosso_numero: String,
+    pub nosso_numero_dv: String,
+    pub agencia: String,
+    pub conta: String,
+    pub conta_dv: String,
+}
+impl BankLayout for ItauLayout {
+    fn bank_code(&self) -> &str {
+        "341"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let field = format!(
+            "{}{}{}{}{}{}000",
+            numeric_field(&self.carteira, 3)?,
+            numeric_field(&self.nosso_numero, 8)?,
+            numeric_field(&self.nosso_numero_dv, 1)?,
+            numeric_field(&self.agencia, 4)?,
+            numeric_field(&self.conta, 5)?,
+            numeric_field(&self.conta_dv, 1)?
+        );
+        if field.len() == 25 {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+/// Campo livre do Bradesco (237), conforme TACBrBancoBradesco.DefineCampoLivreCodigoBarras.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BradescoLayout {
+    pub agencia: String,
+    pub carteira: String,
+    pub nosso_numero: String,
+    pub conta: String,
+}
+impl BankLayout for BradescoLayout {
+    fn bank_code(&self) -> &str {
+        "237"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let account: String = self.conta.chars().filter(char::is_ascii_digit).collect();
+        let account = if account.len() > 7 {
+            &account[account.len() - 7..]
+        } else {
+            &account
+        };
+        let field = format!(
+            "{}{}{}{}0",
+            numeric_field(&self.agencia, 4)?,
+            numeric_field(&self.carteira, 2)?,
+            numeric_field(&self.nosso_numero, 11)?,
+            numeric_field(account, 7)?
+        );
+        if field.len() == 25 {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+/// Campo livre do Santander (033), conforme TACBrBancoSantander.DefineCampoLivreCodigoBarras.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SantanderLayout {
+    pub codigo_cedente: String,
+    pub nosso_numero_com_dv: String,
+    pub modalidade: String,
+}
+impl BankLayout for SantanderLayout {
+    fn bank_code(&self) -> &str {
+        "033"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let field = format!(
+            "9{}{}0{}",
+            numeric_field(&self.codigo_cedente, 7)?,
+            numeric_field(&self.nosso_numero_com_dv, 13)?,
+            numeric_field(&self.modalidade, 3)?
+        );
+        if field.len() == 25 {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+
 /// Construtor de registros posicionais com limites de largura e padding determinísticos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixedWidthRecord {
@@ -413,6 +509,53 @@ mod tests {
         assert_eq!(
             record.set(9, 4, "FAIL", false, ' '),
             Err(BoletoError::InvalidRecordField)
+        );
+    }
+    #[test]
+    fn builds_major_bank_free_fields() {
+        let title = Titulo {
+            nosso_numero: String::new(),
+            numero_documento: String::new(),
+            especie: String::new(),
+            aceite: false,
+            data_documento: None,
+            data_processamento: None,
+            vencimento: Date::new(2025, 2, 22).unwrap(),
+            valor: 1.0,
+            carteira: String::new(),
+            instrucoes: vec![],
+            pagador: Pagador::default(),
+        };
+        let itau = ItauLayout {
+            carteira: "109".into(),
+            nosso_numero: "12345678".into(),
+            nosso_numero_dv: "5".into(),
+            agencia: "1234".into(),
+            conta: "12345".into(),
+            conta_dv: "6".into(),
+        };
+        assert_eq!(
+            itau.free_field(&title).unwrap(),
+            "1091234567851234123456000"
+        );
+        let bradesco = BradescoLayout {
+            agencia: "1234".into(),
+            carteira: "09".into(),
+            nosso_numero: "12345678901".into(),
+            conta: "12345678".into(),
+        };
+        assert_eq!(
+            bradesco.free_field(&title).unwrap(),
+            "1234091234567890123456780"
+        );
+        let santander = SantanderLayout {
+            codigo_cedente: "1234567".into(),
+            nosso_numero_com_dv: "1234567890123".into(),
+            modalidade: "001".into(),
+        };
+        assert_eq!(
+            santander.free_field(&title).unwrap(),
+            "9123456712345678901230001"
         );
     }
     #[test]
