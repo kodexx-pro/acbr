@@ -165,4 +165,4 @@ Snapshot do espelho ACBr, commit `5501b101a917c819a4d57bd32a30fbe805590d7e` (arq
 
 ### `Fontes/ACBrBoleto/ACBrBancoBrasil.pas`
 
-Regras de remessa CNAB 400 consultadas no snapshot do espelho ACBr, commit `de08b44cb752a83a4b1b103662e36e12b0d7b61f`. A unit original declara direitos autorais do Projeto ACBr e licença LGPL 2.1 ou posterior. O código Rust correspondente está em `crates/acbr-boleto/src/cnab400_bb.rs`; a implementação é parcial e está documentada em `docs/ACBRBOLETO_REVIEW.md`.
+Regras de remessa e leitura de retorno CNAB 400 consultadas no snapshot do espelho ACBr, commit `de08b44cb752a83a4b1b103662e36e12b0d7b61f`. A unit original declara direitos autorais do Projeto ACBr e licença LGPL 2.1 ou posterior. O código Rust correspondente está em `crates/acbr-boleto/src/cnab400_bb.rs`; a implementação é parcial e está documentada em `docs/ACBRBOLETO_REVIEW.md`.

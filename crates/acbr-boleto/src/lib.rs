@@ -5,8 +5,12 @@
 use std::fmt;
 
 mod cnab400_bb;
+mod cnab400_return_bb;
 pub use cnab400_bb::{
     BancoBrasilCnab400Cedente, BancoBrasilCnab400Remessa, BancoBrasilCnab400Titulo,
+};
+pub use cnab400_return_bb::{
+    BancoBrasilCnab400CabecalhoRetorno, BancoBrasilCnab400Retorno, BancoBrasilCnab400TituloRetorno,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
