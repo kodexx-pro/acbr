@@ -270,6 +270,100 @@ impl BankLayout for CoraLayout {
     }
 }
 
+/// Banco UY3 (457), cuja unit Delphi herda o layout, CNAB e regras do Bradesco.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uy3Layout {
+    pub agencia: String,
+    pub carteira: String,
+    pub nosso_numero: String,
+    pub conta: String,
+}
+impl BankLayout for Uy3Layout {
+    fn bank_code(&self) -> &str {
+        "457"
+    }
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+        BradescoLayout {
+            agencia: self.agencia.clone(),
+            carteira: self.carteira.clone(),
+            nosso_numero: self.nosso_numero.clone(),
+            conta: self.conta.clone(),
+        }
+        .free_field(title)
+    }
+}
+
+/// QI Tech SCD (329), com cálculo de campo livre herdado do Bradesco.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QiTechLayout {
+    pub agencia: String,
+    pub carteira: String,
+    pub nosso_numero: String,
+    pub conta: String,
+}
+impl QiTechLayout {
+    pub const fn digito_banco(&self) -> u8 {
+        2
+    }
+    pub const fn tamanho_agencia(&self) -> usize {
+        4
+    }
+    pub const fn tamanho_conta(&self) -> usize {
+        7
+    }
+    pub const fn tamanho_carteira(&self) -> usize {
+        2
+    }
+    pub const fn faixa_multiplicador_dv(&self) -> (u8, u8) {
+        (0, 7)
+    }
+    pub const fn codigo_parametro_movimento(&self) -> &'static str {
+        "MX"
+    }
+    pub const fn local_pagamento(&self) -> &'static str {
+        "Pagável preferencialmente na QI SCD"
+    }
+
+    /// Aplica as substituições de marca feitas pela unit após consultar os motivos herdados.
+    pub fn ajustar_descricao_rejeicao(descricao: &str) -> String {
+        replace_ascii_case_insensitive(
+            &replace_ascii_case_insensitive(descricao, "Bradesco Expresso", "QI Tech"),
+            "Bradesco",
+            "QI Tech",
+        )
+    }
+}
+impl BankLayout for QiTechLayout {
+    fn bank_code(&self) -> &str {
+        "329"
+    }
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+        BradescoLayout {
+            agencia: self.agencia.clone(),
+            carteira: self.carteira.clone(),
+            nosso_numero: self.nosso_numero.clone(),
+            conta: self.conta.clone(),
+        }
+        .free_field(title)
+    }
+}
+
+fn replace_ascii_case_insensitive(input: &str, pattern: &str, replacement: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let pattern_lower = pattern.to_ascii_lowercase();
+    let mut output = String::with_capacity(input.len());
+    let mut cursor = 0;
+    while let Some(offset) = lower[cursor..].find(&pattern_lower) {
+        let start = cursor + offset;
+        let end = start + pattern.len();
+        output.push_str(&input[cursor..start]);
+        output.push_str(replacement);
+        cursor = end;
+    }
+    output.push_str(&input[cursor..]);
+    output
+}
+
 /// Campo livre Vórtx (310); o dígito calculado pela unit não integra o campo de 25 posições.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VortxLayout {
@@ -318,6 +412,51 @@ mod tests {
             instrucoes: vec![],
             pagador: Pagador::default(),
         }
+    }
+
+    #[test]
+    fn bradesco_derivatives_keep_bank_identity_and_qi_metadata() {
+        let title = title();
+        let params = ("1234", "17", "12345678901", "1234567");
+        let bradesco = BradescoLayout {
+            agencia: params.0.into(),
+            carteira: params.1.into(),
+            nosso_numero: params.2.into(),
+            conta: params.3.into(),
+        };
+        let uy3 = Uy3Layout {
+            agencia: params.0.into(),
+            carteira: params.1.into(),
+            nosso_numero: params.2.into(),
+            conta: params.3.into(),
+        };
+        let qi = QiTechLayout {
+            agencia: params.0.into(),
+            carteira: params.1.into(),
+            nosso_numero: params.2.into(),
+            conta: params.3.into(),
+        };
+        assert_eq!(
+            bradesco.free_field(&title).unwrap(),
+            uy3.free_field(&title).unwrap()
+        );
+        assert_eq!(
+            bradesco.free_field(&title).unwrap(),
+            qi.free_field(&title).unwrap()
+        );
+        assert_eq!(uy3.bank_code(), "457");
+        assert_eq!(qi.bank_code(), "329");
+        assert_eq!(qi.digito_banco(), 2);
+        assert_eq!(qi.tamanho_agencia(), 4);
+        assert_eq!(qi.tamanho_conta(), 7);
+        assert_eq!(qi.tamanho_carteira(), 2);
+        assert_eq!(qi.faixa_multiplicador_dv(), (0, 7));
+        assert_eq!(qi.codigo_parametro_movimento(), "MX");
+        assert_eq!(qi.local_pagamento(), "Pagável preferencialmente na QI SCD");
+        assert_eq!(
+            QiTechLayout::ajustar_descricao_rejeicao("Bradesco Expresso / BRADESCO"),
+            "QI Tech / QI Tech"
+        );
     }
 
     #[test]

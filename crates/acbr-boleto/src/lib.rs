@@ -21,7 +21,7 @@ pub use pricing::{DadosTituloMensagens, PrazoInstrucao, TipoDesconto};
 mod sicredi;
 pub use banks_extra::{
     AlfaLayout, BtgPactualLayout, CoraLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout,
-    PefisaLayout, UnicredRsLayout, VortxLayout,
+    PefisaLayout, QiTechLayout, UnicredRsLayout, Uy3Layout, VortxLayout,
 };
 pub use cnab400_bb::{
     BancoBrasilCnab400Cedente, BancoBrasilCnab400Remessa, BancoBrasilCnab400Titulo,
