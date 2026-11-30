@@ -693,13 +693,15 @@ mod tests {
     const UFS: &str = r#"[{"id":42,"sigla":"SC","nome":"Santa Catarina","regiao":{"sigla":"S","nome":"Sul"}},{"id":35,"sigla":"SP","nome":"São Paulo","regiao":{"sigla":"SE","nome":"Sudeste"}}]"#;
     const CITIES: &str = r#"[{"id":4204202,"nome":"Chapecó","microrregiao":{"mesorregiao":{"UF":{"id":42,"sigla":"SC"}}}},{"id":4200051,"nome":"Abdon Batista","microrregiao":{"mesorregiao":{"UF":{"id":42,"sigla":"SC"}}}}]"#;
     fn client() -> IbgeClient<impl HttpTransport> {
-        IbgeClient::new(|url: &str| {
+        let mut client = IbgeClient::new(|url: &str| {
             Ok(if url == CIBGE_URL_UF {
                 UFS.into()
             } else {
                 CITIES.into()
             })
-        })
+        });
+        client.set_cache_file(None);
+        client
     }
     #[test]
     fn record_roundtrip_and_format() {
