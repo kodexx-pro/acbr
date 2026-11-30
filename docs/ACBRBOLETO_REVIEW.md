@@ -7,6 +7,7 @@ Fonte comum `Fontes/ACBrBoleto/ACBrBoleto.pas`, snapshot do espelho no commit `5
 A cobertura implementada até aqui em `crates/acbr-boleto` contém o núcleo comum e adaptadores parciais por banco:
 
 - Data gregoriana com validação, conversão e aritmética em dias.
+- Port integral da unit comum `ACBrBoletoConversao.pas`: enums declarados, conversões de operação, juros, negativação, pagamento, aceite e HTTP, rótulos dos ambientes WS, constantes XML/SOAP e tabela de 100 códigos EBCDIC para código de barras. Conversões inválidas retornam `Result::Err`; no Delphi elas retornam o primeiro enum e sinalizam `ok = false`.
 - Fator FEBRABAN conforme o algoritmo de `TACBrBancoClass.CalcularFatorVencimento`, com ciclo 1000–9999 e reset em 22/02/2025.
 - Módulo 10, módulo 11 do código de barras, código de barras de 44 dígitos e linha digitável de 47 dígitos.
 - Estruturas comuns de título e pagador com validação básica.
@@ -131,4 +132,4 @@ Este recorte ainda não traduz automaticamente os enums de ocorrência, instruç
 
 ## Verificação
 
-Testes locais cobrem datas bissextas, fator de vencimento na virada de 2025, módulos de dígito, geração/validação de 44 dígitos, linha digitável, dados obrigatórios, campos livres dos 20 adaptadores, formatação/DV do nosso número BB e Sicredi, registros posicionais/estrutura CNAB, geração/leitura CNAB 400 BB e remessa e leitura de retorno CNAB 240 BB (P/Q/R, S por e-mail, trailers, T/U). Ainda não há comparação diferencial com arquivo produzido pela unit Pascal ou homologação com bancos.
+Testes locais cobrem a conversão de enums e códigos EBCDIC de `ACBrBoletoConversao`, emissão integrada por cedente/título/layout, lote, datas bissextas, fator de vencimento na virada de 2025, módulos de dígito, geração/validação de 44 dígitos, linha digitável, dados obrigatórios, campos livres dos 20 adaptadores, formatação/DV do nosso número BB e Sicredi, registros posicionais/estrutura CNAB, geração/leitura CNAB 400 BB e remessa e leitura de retorno CNAB 240 BB (P/Q/R, S por e-mail, trailers, T/U). Ainda não há comparação diferencial com arquivo produzido pela unit Pascal ou homologação com bancos.
