@@ -10,6 +10,7 @@ pub enum WebServiceError {
     UrlNaoDefinida(AmbienteWebService),
     ClientIdAusente,
     ClientSecretAusente,
+    ScopeAusente,
     FalhaTransporte(String),
     JsonInvalido(String),
     TokenAusente,
@@ -25,6 +26,7 @@ impl std::fmt::Display for WebServiceError {
             ),
             Self::ClientIdAusente => f.write_str("Client_ID não Informado"),
             Self::ClientSecretAusente => f.write_str("Client_Secret não Informado"),
+            Self::ScopeAusente => f.write_str("Scope não Informado"),
             Self::FalhaTransporte(s) => write!(f, "Falha OAuth: {s}"),
             Self::JsonInvalido(s) => write!(f, "Resposta OAuth não é JSON válido: {s}"),
             Self::TokenAusente => f.write_str("Resposta OAuth sem access_token"),
@@ -166,6 +168,9 @@ impl ClienteOAuth {
         let params = if !self.configuracao.parametros.is_empty() {
             self.configuracao.parametros.clone()
         } else {
+            if self.configuracao.scope.trim().is_empty() {
+                return Err(WebServiceError::ScopeAusente);
+            }
             let mut entries = vec![(
                 "grant_type".to_owned(),
                 self.configuracao.grant_type.clone(),
@@ -190,22 +195,18 @@ impl ClienteOAuth {
         Ok(RequisicaoOAuth {
             url,
             content_type: self.configuracao.content_type.clone(),
-            authorization: self.configuracao.authorization.clone().or_else(|| {
-                if self.configuracao.exigir_client_secret {
-                    Some(format!(
-                        "Basic {}",
-                        base64_encode(
-                            format!(
-                                "{}:{}",
-                                self.configuracao.client_id, self.configuracao.client_secret
-                            )
-                            .as_bytes()
+            authorization: Some(self.configuracao.authorization.clone().unwrap_or_else(|| {
+                format!(
+                    "Basic {}",
+                    base64_encode(
+                        format!(
+                            "{}:{}",
+                            self.configuracao.client_id, self.configuracao.client_secret
                         )
-                    ))
-                } else {
-                    None
-                }
-            }),
+                        .as_bytes()
+                    )
+                )
+            })),
             headers: self.configuracao.headers.clone(),
             body,
         })
@@ -372,6 +373,25 @@ mod tests {
         assert_eq!(urls.path_uri(), "");
     }
     #[test]
+    fn requires_scope_unless_full_parameters_are_supplied() {
+        let mut c = ConfiguracaoOAuth::default();
+        c.urls.homologacao = "https://api.test/token".into();
+        c.client_id = "id".into();
+        c.client_secret = "secret".into();
+        assert_eq!(
+            ClienteOAuth::new(c.clone())
+                .preparar_requisicao()
+                .unwrap_err(),
+            WebServiceError::ScopeAusente
+        );
+        c.parametros = "grant_type=client_credentials&assertion=jwt".into();
+        assert_eq!(
+            ClienteOAuth::new(c).preparar_requisicao().unwrap().url,
+            "https://api.test/token?grant_type=client_credentials&assertion=jwt"
+        );
+    }
+
+    #[test]
     fn builds_query_or_payload_and_decodes_scope() {
         let mut c = ConfiguracaoOAuth::default();
         c.urls.producao = "https://api.test/token".into();
@@ -416,6 +436,7 @@ mod tests {
         c.ambiente = AmbienteWebService::Producao;
         c.client_id = "id".into();
         c.client_secret = "secret".into();
+        c.scope = "boleto".into();
         let mut client = ClienteOAuth::new(c);
         let mut stub = Stub {
             response: Some(RespostaOAuth {
@@ -453,6 +474,7 @@ mod tests {
         c.urls.homologacao = "https://api.test/token".into();
         c.client_id = "id".into();
         c.client_secret = "secret".into();
+        c.scope = "boleto".into();
         let mut client = ClienteOAuth::new(c);
         let mut stub = Stub {
             response: Some(RespostaOAuth {
