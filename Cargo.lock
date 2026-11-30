@@ -3,6 +3,14 @@
 version = 3
 
 [[package]]
+name = "acbr-consulta-cnpj"
+version = "0.1.0"
+dependencies = [
+ "acbr-validador",
+ "serde_json",
+]
+
+[[package]]
 name = "acbr-dfe"
 version = "0.1.0"
 dependencies = [
