@@ -170,3 +170,7 @@ Regras de remessa e leitura de retorno CNAB 400 consultadas no snapshot do espel
 ### `Fontes/ACBrBoleto/ACBrBancoSicredi.pas`
 
 Regras Sicredi de DV do nosso número e campo livre consultadas no snapshot do espelho ACBr, commit `9cfaf618bfa1c0a492476c6856bb3867a1fdaa4b`. A unit original declara direitos autorais do Projeto ACBr e licença LGPL 2.1 ou posterior. Código Rust independente: `crates/acbr-boleto/src/sicredi.rs`.
+
+### `Fontes/ACBrBoleto/ACBrBancoUnicredRS.pas`
+
+Regras do detalhe e das instruções CNAB 400 consultadas no snapshot do espelho ACBr, commit `561b784bb0227098e47fff64ff756a1ad705f447`. A unit original declara direitos autorais do Projeto ACBr e licença LGPL 2.1 ou posterior. Código Rust independente: `crates/acbr-boleto/src/cnab400_unicred_sc.rs`.

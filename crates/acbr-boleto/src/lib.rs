@@ -4,19 +4,35 @@
 
 use std::fmt;
 
+mod bank_registry;
 mod banks_extra;
 mod cnab240_bb;
 mod cnab240_return_bb;
 mod cnab400_bb;
 mod cnab400_bradesco;
+mod cnab400_caixa_santander;
+mod cnab400_return;
+mod cnab400_trait;
 pub use cnab400_bradesco::{BradescoCnab400Avalista, BradescoCnab400Titulo};
+pub use cnab400_caixa_santander::{
+    CaixaCnab400Header, CaixaCnab400Remittance, CaixaCnab400Titulo, SantanderCnab400Header,
+    SantanderCnab400Remittance, SantanderCnab400Titulo, SicoobCnab400Header,
+    SicoobCnab400Remittance, SicoobCnab400Titulo, SicrediCnab400Header, SicrediCnab400Remittance,
+    SicrediCnab400Titulo,
+};
+pub use cnab400_return::{
+    Cnab400ReturnBank, Cnab400ReturnFile, Cnab400ReturnParser, Cnab400ReturnedTitle,
+};
+pub use cnab400_trait::Cnab400TitleRecords;
+mod cnab400_itau;
+pub use cnab400_itau::ItauCnab400Titulo;
 mod cnab400_return_bb;
 mod cnab400_unicred_sc;
 pub use cnab240_bb::{BancoBrasilCnab240Headers, BancoBrasilCnab240Remessa};
 pub use cnab240_return_bb::{
     BancoBrasilCnab240CabecalhoRetorno, BancoBrasilCnab240Retorno, BancoBrasilCnab240TituloRetorno,
 };
-pub use cnab400_unicred_sc::UnicredScCnab400Titulo;
+pub use cnab400_unicred_sc::{UnicredRsCnab400Titulo, UnicredScCnab400Titulo};
 pub mod conversion;
 mod emission;
 pub mod pricing;
@@ -24,6 +40,10 @@ pub mod webservice;
 pub use pricing::{DadosTituloMensagens, PrazoInstrucao, TipoDesconto};
 pub use webservice::{BoletoWebServiceUrl, ConfiguracaoAmbienteWebService, WebServiceUrlError};
 mod sicredi;
+pub use bank_registry::{
+    bank_unit, bank_units, bank_units_by_code, BankFactory, BankFactoryError, BankParameters,
+    BankUnitDefinition, BankUnitStatus, BANK_UNITS,
+};
 pub use banks_extra::{
     AlfaLayout, Bradesco400HeaderFields, Bradesco400Variant, BtgPactualLayout, CoraError,
     CoraLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout, PefisaLayout, PenseBankError,
@@ -327,6 +347,76 @@ pub trait BankLayout {
         }
         .barcode()
     }
+
+    /// Valida o título e a cadeia completa: campo livre, código de barras e DV.
+    fn validate_title(&self, title: &Titulo) -> Result<(), BoletoError> {
+        title.validar()?;
+        let free_field = self.free_field(title)?;
+        if free_field.len() != 25
+            || !free_field.is_ascii()
+            || !free_field.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let barcode = self.barcode(title)?;
+        if !validar_codigo_barras(&barcode)? {
+            return Err(BoletoError::InvalidBarcode);
+        }
+        Ok(())
+    }
+
+    /// DV bancário quando o layout implementa esta regra; `None` significa
+    /// que o port específico ainda não fornece o cálculo.
+    fn calculate_nosso_numero_dv(&self, _title: &Titulo) -> Result<Option<String>, BoletoError> {
+        Ok(None)
+    }
+
+    fn digit_line(&self, title: &Titulo) -> Result<String, BoletoError> {
+        linha_digitavel(&self.barcode(title)?)
+    }
+
+    /// Monta o arquivo com registros já serializados pela regra do banco.
+    /// A camada comum valida largura, ASCII e ordem dos registros.
+    fn build_remittance_file(
+        &self,
+        width: CnabRecordWidth,
+        header: &str,
+        details: &[String],
+        trailer: &str,
+    ) -> Result<String, BoletoError> {
+        let mut file = CnabFileBuilder::new(width);
+        file.set_header(header)?;
+        for detail in details {
+            file.push_detail(detail)?;
+        }
+        file.set_trailer(trailer)?;
+        file.finish()
+    }
+
+    /// Valida e separa registros de um retorno. A interpretação dos campos
+    /// permanece específica de cada banco.
+    fn parse_return_records(
+        &self,
+        width: CnabRecordWidth,
+        contents: &str,
+    ) -> Result<Vec<String>, BoletoError> {
+        let normalized = contents.replace("\r\n", "\n");
+        if normalized.contains('\r') {
+            return Err(BoletoError::InvalidCnabRecord);
+        }
+        let records: Vec<String> = normalized
+            .split_terminator('\n')
+            .map(str::to_owned)
+            .collect();
+        if records.is_empty()
+            || records
+                .iter()
+                .any(|record| record.len() != width.bytes() || !record.is_ascii())
+        {
+            return Err(BoletoError::InvalidCnabRecord);
+        }
+        Ok(records)
+    }
 }
 
 fn numeric_field(value: &str, width: usize) -> Result<String, BoletoError> {
@@ -364,6 +454,23 @@ impl BankLayout for ItauLayout {
         } else {
             Err(BoletoError::InvalidFreeField)
         }
+    }
+
+    fn calculate_nosso_numero_dv(&self, _title: &Titulo) -> Result<Option<String>, BoletoError> {
+        const MODULO_10_ONLY_CARTEIRAS: [&str; 18] = [
+            "116", "117", "119", "134", "135", "136", "104", "147", "105", "112", "212", "166",
+            "113", "126", "131", "145", "150", "168",
+        ];
+        let nosso_numero = numeric_field(&self.nosso_numero, 8)?;
+        let documento = if MODULO_10_ONLY_CARTEIRAS.contains(&self.carteira.as_str()) {
+            format!("{}{}", self.carteira, nosso_numero)
+        } else {
+            format!(
+                "{}{}{}{}",
+                self.agencia, self.conta, self.carteira, nosso_numero
+            )
+        };
+        Ok(Some(modulo10(&documento)?.to_string()))
     }
 }
 /// Campo livre do Bradesco (237), conforme TACBrBancoBradesco.DefineCampoLivreCodigoBarras.
@@ -832,6 +939,33 @@ impl BankLayout for SicoobLayout {
         } else {
             Err(BoletoError::InvalidFreeField)
         }
+    }
+
+    fn calculate_nosso_numero_dv(&self, title: &Titulo) -> Result<Option<String>, BoletoError> {
+        if !title.nosso_numero.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let digits = title.nosso_numero.as_str();
+        let without_leading_zeroes = digits.trim_start_matches('0');
+        if without_leading_zeroes.len() > 7 {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let nosso_numero = format!("{:0>7}", without_leading_zeroes);
+        let agency = numeric_field(&self.agencia, 4)?;
+        let document = format!("{agency}{nosso_numero}");
+        let weights = "319731973197319731973";
+        let mut sum = 0u32;
+        for (digit, weight) in document.bytes().zip(weights.bytes()) {
+            if !digit.is_ascii_digit() {
+                return Err(BoletoError::InvalidFreeField);
+            }
+            sum += u32::from(digit - b'0') * u32::from(weight - b'0');
+        }
+        let mut digit = 11 - (sum % 11);
+        if digit > 9 {
+            digit = 0;
+        }
+        Ok(Some(digit.to_string()))
     }
 }
 

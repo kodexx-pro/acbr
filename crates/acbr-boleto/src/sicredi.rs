@@ -101,6 +101,10 @@ impl BankLayout for SicrediLayout {
         }
         Ok(base)
     }
+
+    fn calculate_nosso_numero_dv(&self, title: &Titulo) -> Result<Option<String>, BoletoError> {
+        Ok(Some(self.digito_nosso_numero(title)?.to_string()))
+    }
 }
 
 fn sicredi_modulo11(digits: &str) -> Result<u8, BoletoError> {
@@ -157,6 +161,10 @@ mod tests {
         let title = title("54321", Date::new(2024, 3, 15).unwrap());
         let layout = layout(false);
         assert_eq!(layout.digito_nosso_numero(&title).unwrap(), 6);
+        assert_eq!(
+            layout.calculate_nosso_numero_dv(&title).unwrap(),
+            Some("6".into())
+        );
         assert_eq!(
             layout.free_field(&title).unwrap(),
             "1124154321612340112345100"
