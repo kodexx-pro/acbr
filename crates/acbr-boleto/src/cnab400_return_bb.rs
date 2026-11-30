@@ -153,6 +153,61 @@ impl BancoBrasilCnab400Retorno {
     }
 }
 
+impl BancoBrasilCnab400TituloRetorno {
+    /// Descrição do código de ocorrência do retorno CNAB 400 do BB.
+    pub fn descricao_ocorrencia(&self) -> Option<&'static str> {
+        descricao_ocorrencia_cnab400(self.codigo_ocorrencia)
+    }
+}
+
+pub fn descricao_ocorrencia_cnab400(codigo: u8) -> Option<&'static str> {
+    Some(match codigo {
+        2 => "Confirmação de entrada de título",
+        3 => "Comando recusado",
+        5 => "Liquidado sem registro",
+        6 => "Liquidação normal",
+        7 => "Liquidação por conta",
+        8 => "Liquidação por saldo",
+        9 => "Baixa de título",
+        10 => "Baixa solicitada",
+        11 => "Títulos em ser",
+        12 => "Abatimento concedido",
+        13 => "Abatimento cancelado",
+        14 => "Alteração de vencimento do título",
+        15 => "Liquidação em cartório",
+        16 => "Confirmação de alteração de juros de mora",
+        17 => "Liquidação após baixa ou liquidação de título não registrado",
+        19 => "Confirmação de recebimento de instruções para protesto",
+        20 => "Débito em conta",
+        21 => "Alteração do nome do sacado",
+        22 => "Alteração do endereço do sacado",
+        23 => "Indicação de encaminhamento a cartório",
+        24 => "Sustar protesto",
+        25 => "Dispensar juros",
+        26 => "Alteração do número do título dado pelo cedente",
+        28 => "Manutenção de título vencido",
+        31 => "Conceder desconto",
+        32 => "Não conceder desconto",
+        33 => "Retificar desconto",
+        34 => "Alterar data para desconto",
+        35 => "Cobrar multa",
+        36 => "Dispensar multa",
+        37 => "Dispensar indexador",
+        38 => "Dispensar prazo limite para recebimento",
+        39 => "Alterar prazo limite para recebimento",
+        41 => "Alteração do número de controle do participante",
+        44 => "Título pago com cheque devolvido",
+        46 => "Título pago com cheque, aguardando compensação",
+        72 => "Alteração de tipo de cobrança",
+        85 => "Inclusão de negativação",
+        86 => "Exclusão de negativação",
+        96 => "Despesas de protesto",
+        97 => "Despesas de sustação de protesto",
+        98 => "Débito de custas antecipadas",
+        _ => return None,
+    })
+}
+
 fn trim_field(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
@@ -270,7 +325,7 @@ mod tests {
             put(69, "45678");
         }
         put(107, carteira);
-        put(109, "01");
+        put(109, "02");
         put(111, "301126");
         put(117, "DOC-42");
         put(147, "151226");
@@ -296,9 +351,14 @@ mod tests {
         assert_eq!(title.nosso_numero, "45678");
         assert_eq!(title.controle_participante, "CTRL-0001");
         assert_eq!(title.numero_documento, "DOC-42");
-        assert_eq!(title.codigo_ocorrencia, 1);
+        assert_eq!(title.codigo_ocorrencia, 2);
         assert_eq!(title.valor_documento, 123.45);
         assert_eq!(title.vencimento, Some(Date::new(2026, 12, 15).unwrap()));
+        assert_eq!(
+            title.descricao_ocorrencia(),
+            Some("Confirmação de entrada de título")
+        );
+        assert_eq!(descricao_ocorrencia_cnab400(254), None);
     }
 
     #[test]
