@@ -1,0 +1,926 @@
+//! Tipos e serialização inicial da NF-e modelo 55, leiaute 4.00.
+//! A assinatura XMLDSig e a comunicação com a SEFAZ pertencem às próximas fases.
+
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
+};
+use core::fmt::Write as _;
+
+use crate::util::{gerar_chave_acesso, validar_chave};
+
+pub const NFE_NAMESPACE: &str = "http://www.portalfiscal.inf.br/nfe";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NfeError {
+    InvalidField(&'static str),
+    InvalidAccessKey,
+    EmptyItems,
+    InvalidItemSequence,
+}
+
+impl core::fmt::Display for NfeError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidField(field) => write!(f, "campo NF-e inválido: {field}"),
+            Self::InvalidAccessKey => f.write_str("chave de acesso NF-e inválida"),
+            Self::EmptyItems => f.write_str("NF-e precisa conter ao menos um item"),
+            Self::InvalidItemSequence => f.write_str("sequência de itens NF-e inválida"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for NfeError {}
+
+/// Decimal exato, representado por mantissa e escala; evita `f64` em valores fiscais.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Decimal {
+    pub mantissa: i128,
+    pub scale: u8,
+}
+
+impl Decimal {
+    pub const fn new(mantissa: i128, scale: u8) -> Self {
+        Self { mantissa, scale }
+    }
+
+    fn format(self, output_scale: u8) -> Result<String, NfeError> {
+        if self.scale > output_scale || output_scale > 10 {
+            return Err(NfeError::InvalidField("decimal scale"));
+        }
+        if self.mantissa < 0 {
+            return Err(NfeError::InvalidField("negative fiscal decimal"));
+        }
+        let factor = 10_i128.pow(u32::from(output_scale - self.scale));
+        let scaled = self
+            .mantissa
+            .checked_mul(factor)
+            .ok_or(NfeError::InvalidField("decimal overflow"))?;
+        let negative = scaled < 0;
+        let digits = scaled.unsigned_abs().to_string();
+        if output_scale == 0 {
+            return Ok(format!("{}{digits}", if negative { "-" } else { "" }));
+        }
+        let width = usize::from(output_scale) + 1;
+        let digits = format!("{digits:0>width$}");
+        let split = digits.len() - usize::from(output_scale);
+        Ok(format!(
+            "{}{}.{}",
+            if negative { "-" } else { "" },
+            &digits[..split],
+            &digits[split..]
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmissionDateTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    /// Offset ISO 8601, e.g. `-03:00`.
+    pub offset: String,
+}
+
+impl EmissionDateTime {
+    fn xml(&self) -> Result<String, NfeError> {
+        let leap_year = self.year % 4 == 0 && (self.year % 100 != 0 || self.year % 400 == 0);
+        let days_in_month = match self.month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if leap_year => 29,
+            2 => 28,
+            _ => 0,
+        };
+        if !(1..=12).contains(&self.month)
+            || self.day == 0
+            || self.day > days_in_month
+            || !(2000..=9999).contains(&self.year)
+            || self.hour > 23
+            || self.minute > 59
+            || self.second > 59
+            || !valid_offset(&self.offset)
+        {
+            return Err(NfeError::InvalidField("dhEmi"));
+        }
+        Ok(format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second, self.offset
+        ))
+    }
+}
+
+fn valid_offset(offset: &str) -> bool {
+    let bytes = offset.as_bytes();
+    bytes.len() == 6
+        && matches!(bytes[0], b'+' | b'-')
+        && bytes[1..3].iter().all(u8::is_ascii_digit)
+        && bytes[3] == b':'
+        && bytes[4..6].iter().all(u8::is_ascii_digit)
+        && bytes[1..3].iter().fold(0u8, |n, b| n * 10 + (b - b'0')) <= 14
+        && bytes[4..6].iter().fold(0u8, |n, b| n * 10 + (b - b'0')) <= 59
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeIde {
+    pub c_uf: u8,
+    /// Código numérico de oito posições que integra a chave de acesso.
+    pub c_nf: String,
+    pub natureza_operacao: String,
+    pub serie: u16,
+    pub numero: u32,
+    pub data_emissao: EmissionDateTime,
+    pub tipo_operacao: u8,
+    pub destino_operacao: u8,
+    pub municipio_fato_gerador: String,
+    pub tipo_impressao: u8,
+    pub tipo_emissao: u8,
+    pub finalidade: u8,
+    pub consumidor_final: u8,
+    pub presenca_comprador: u8,
+    pub processo_emissao: u8,
+    pub versao_processo: String,
+    pub ambiente: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    pub logradouro: String,
+    pub numero: String,
+    pub complemento: Option<String>,
+    pub bairro: String,
+    pub codigo_municipio: String,
+    pub municipio: String,
+    pub uf: String,
+    pub cep: String,
+    pub codigo_pais: String,
+    pub pais: String,
+    pub telefone: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeEmitter {
+    pub cnpj: String,
+    pub nome: String,
+    pub nome_fantasia: Option<String>,
+    pub endereco: Address,
+    pub inscricao_estadual: String,
+    pub regime_tributario: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeRecipient {
+    /// CPF ou CNPJ, sem pontuação.
+    pub documento: String,
+    pub nome: String,
+    pub endereco: Address,
+    pub indicador_ie: u8,
+    pub inscricao_estadual: Option<String>,
+    pub email: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeProduct {
+    pub codigo: String,
+    pub gtin: Option<String>,
+    pub descricao: String,
+    pub ncm: String,
+    pub cfop: String,
+    pub unidade_comercial: String,
+    pub quantidade: Decimal,
+    pub valor_unitario: Decimal,
+    pub valor_produto: Decimal,
+    pub unidade_tributavel: String,
+    pub quantidade_tributavel: Decimal,
+    pub valor_unitario_tributavel: Decimal,
+    pub indicador_total: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IcmsTax {
+    Icms00 {
+        origem: u8,
+        modalidade_bc: u8,
+        base: Decimal,
+        aliquota: Decimal,
+        valor: Decimal,
+    },
+    Icms40 {
+        origem: u8,
+        cst: String,
+    },
+    IcmsSn102 {
+        origem: u8,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PisTax {
+    Aliquota {
+        cst: String,
+        base: Decimal,
+        aliquota: Decimal,
+        valor: Decimal,
+    },
+    NaoTributado {
+        cst: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CofinsTax {
+    Aliquota {
+        cst: String,
+        base: Decimal,
+        aliquota: Decimal,
+        valor: Decimal,
+    },
+    NaoTributado {
+        cst: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeTax {
+    pub icms: IcmsTax,
+    pub pis: PisTax,
+    pub cofins: CofinsTax,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeItem {
+    pub numero: u16,
+    pub produto: NfeProduct,
+    pub imposto: NfeTax,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NfeIcmsTotal {
+    pub base_icms: Decimal,
+    pub valor_icms: Decimal,
+    pub valor_icms_desonerado: Decimal,
+    pub valor_fcp: Decimal,
+    pub base_icms_st: Decimal,
+    pub valor_icms_st: Decimal,
+    pub valor_fcp_st: Decimal,
+    pub valor_fcp_st_retido: Decimal,
+    pub valor_produtos: Decimal,
+    pub valor_frete: Decimal,
+    pub valor_seguro: Decimal,
+    pub valor_desconto: Decimal,
+    pub valor_ii: Decimal,
+    pub valor_ipi: Decimal,
+    pub valor_ipi_devolvido: Decimal,
+    pub valor_pis: Decimal,
+    pub valor_cofins: Decimal,
+    pub valor_outras_despesas: Decimal,
+    pub valor_nota: Decimal,
+    pub valor_total_tributos: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeCarrier {
+    pub documento: Option<String>,
+    pub nome: String,
+    pub inscricao_estadual: Option<String>,
+    pub endereco: Option<String>,
+    pub municipio: Option<String>,
+    pub uf: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeVolume {
+    pub quantidade: u32,
+    pub especie: Option<String>,
+    pub marca: Option<String>,
+    pub numeracao: Option<String>,
+    pub peso_liquido: Decimal,
+    pub peso_bruto: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeTransport {
+    pub modalidade_frete: u8,
+    pub transportador: Option<NfeCarrier>,
+    pub volumes: Vec<NfeVolume>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfePaymentDetail {
+    pub indicador_pagamento: Option<u8>,
+    pub meio_pagamento: String,
+    pub valor: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfePayment {
+    pub detalhes: Vec<NfePaymentDetail>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nfe {
+    pub ide: NfeIde,
+    pub emitente: NfeEmitter,
+    pub destinatario: NfeRecipient,
+    pub itens: Vec<NfeItem>,
+    pub total: NfeIcmsTotal,
+    pub transporte: NfeTransport,
+    pub pagamento: NfePayment,
+}
+
+/// Alias explícito para o conteúdo serializado dentro de `<infNFe>`.
+pub type InfNFe = Nfe;
+
+fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn tag(xml: &mut String, name: &str, value: impl AsRef<str>) {
+    let value = escape(value.as_ref());
+    let _ = write!(xml, "<{name}>{value}</{name}>");
+}
+
+fn optional_tag(xml: &mut String, name: &str, value: &Option<String>) {
+    if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
+        tag(xml, name, value);
+    }
+}
+
+fn validate_doc(value: &str, field: &'static str, lengths: &[usize]) -> Result<(), NfeError> {
+    if !lengths.contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(NfeError::InvalidField(field));
+    }
+    Ok(())
+}
+
+fn write_address(xml: &mut String, node: &str, address: &Address) {
+    let _ = write!(xml, "<{node}>");
+    tag(xml, "xLgr", &address.logradouro);
+    tag(xml, "nro", &address.numero);
+    optional_tag(xml, "xCpl", &address.complemento);
+    tag(xml, "xBairro", &address.bairro);
+    tag(xml, "cMun", &address.codigo_municipio);
+    tag(xml, "xMun", &address.municipio);
+    tag(xml, "UF", &address.uf);
+    tag(xml, "CEP", &address.cep);
+    tag(xml, "cPais", &address.codigo_pais);
+    tag(xml, "xPais", &address.pais);
+    optional_tag(xml, "fone", &address.telefone);
+    let _ = write!(xml, "</{node}>");
+}
+
+fn write_tax(xml: &mut String, tax: &NfeTax) -> Result<(), NfeError> {
+    xml.push_str("<imposto><ICMS>");
+    match &tax.icms {
+        IcmsTax::Icms00 {
+            origem,
+            modalidade_bc,
+            base,
+            aliquota,
+            valor,
+        } => {
+            xml.push_str("<ICMS00>");
+            tag(xml, "orig", origem.to_string());
+            tag(xml, "CST", "00");
+            tag(xml, "modBC", modalidade_bc.to_string());
+            tag(xml, "vBC", base.format(2)?);
+            tag(xml, "pICMS", aliquota.format(4)?);
+            tag(xml, "vICMS", valor.format(2)?);
+            xml.push_str("</ICMS00>");
+        }
+        IcmsTax::Icms40 { origem, cst } => {
+            xml.push_str("<ICMS40>");
+            tag(xml, "orig", origem.to_string());
+            tag(xml, "CST", cst);
+            xml.push_str("</ICMS40>");
+        }
+        IcmsTax::IcmsSn102 { origem } => {
+            xml.push_str("<ICMSSN102>");
+            tag(xml, "orig", origem.to_string());
+            tag(xml, "CSOSN", "102");
+            xml.push_str("</ICMSSN102>");
+        }
+    }
+    xml.push_str("</ICMS><PIS>");
+    write_contribution(xml, "PISAliq", "PISNT", &tax.pis)?;
+    xml.push_str("</PIS><COFINS>");
+    write_cofins(xml, &tax.cofins)?;
+    xml.push_str("</COFINS></imposto>");
+    Ok(())
+}
+
+fn write_contribution(
+    xml: &mut String,
+    aliquot_tag: &str,
+    nt_tag: &str,
+    tax: &PisTax,
+) -> Result<(), NfeError> {
+    match tax {
+        PisTax::Aliquota {
+            cst,
+            base,
+            aliquota,
+            valor,
+        } => {
+            let _ = write!(xml, "<{aliquot_tag}>");
+            tag(xml, "CST", cst);
+            tag(xml, "vBC", base.format(2)?);
+            tag(xml, "pPIS", aliquota.format(4)?);
+            tag(xml, "vPIS", valor.format(2)?);
+            let _ = write!(xml, "</{aliquot_tag}>");
+        }
+        PisTax::NaoTributado { cst } => {
+            let _ = write!(xml, "<{nt_tag}>");
+            tag(xml, "CST", cst);
+            let _ = write!(xml, "</{nt_tag}>");
+        }
+    }
+    Ok(())
+}
+
+fn write_cofins(xml: &mut String, tax: &CofinsTax) -> Result<(), NfeError> {
+    match tax {
+        CofinsTax::Aliquota {
+            cst,
+            base,
+            aliquota,
+            valor,
+        } => {
+            xml.push_str("<COFINSAliq>");
+            tag(xml, "CST", cst);
+            tag(xml, "vBC", base.format(2)?);
+            tag(xml, "pCOFINS", aliquota.format(4)?);
+            tag(xml, "vCOFINS", valor.format(2)?);
+            xml.push_str("</COFINSAliq>");
+        }
+        CofinsTax::NaoTributado { cst } => {
+            xml.push_str("<COFINSNT>");
+            tag(xml, "CST", cst);
+            xml.push_str("</COFINSNT>");
+        }
+    }
+    Ok(())
+}
+
+impl Nfe {
+    /// Chave NF-e calculada pelos dados do IDE e pelo gerador de chave já existente em `util`.
+    pub fn access_key(&self) -> Result<String, NfeError> {
+        let ide = &self.ide;
+        if ide.c_nf.len() != 8 || !ide.c_nf.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(NfeError::InvalidField("cNF"));
+        }
+        validate_doc(&self.emitente.cnpj, "CNPJ emitente", &[14])?;
+        let aamm = format!(
+            "{:02}{:02}",
+            ide.data_emissao.year % 100,
+            ide.data_emissao.month
+        );
+        let numeric_code = if ide.c_nf == "00000000" {
+            -2 // util usa -2 para preservar código cNF igual a zero, sem gerar outro valor.
+        } else {
+            ide.c_nf
+                .parse::<i64>()
+                .map_err(|_| NfeError::InvalidField("cNF"))?
+        };
+        let key = gerar_chave_acesso(
+            i32::from(ide.c_uf),
+            &aamm,
+            &self.emitente.cnpj,
+            55,
+            i32::from(ide.serie),
+            i64::from(ide.numero),
+            i32::from(ide.tipo_emissao),
+            numeric_code,
+            None,
+        )
+        .ok_or(NfeError::InvalidAccessKey)?;
+        if !validar_chave(&key) {
+            return Err(NfeError::InvalidAccessKey);
+        }
+        Ok(key)
+    }
+
+    /// Serializa XML UTF-8 determinístico em ordem de elementos do leiaute NF-e 4.00.
+    pub fn to_xml(&self) -> Result<String, NfeError> {
+        if self.itens.is_empty() {
+            return Err(NfeError::EmptyItems);
+        }
+        if self.ide.serie > 999 || self.ide.numero > 999_999_999 || self.ide.tipo_emissao > 9 {
+            return Err(NfeError::InvalidField("serie/nNF/tpEmis"));
+        }
+        if self.ide.tipo_operacao > 1
+            || !(1..=3).contains(&self.ide.destino_operacao)
+            || !(1..=4).contains(&self.ide.finalidade)
+            || self.ide.consumidor_final > 1
+            || self.ide.ambiente == 0
+            || self.ide.ambiente > 2
+            || self.ide.municipio_fato_gerador.len() != 7
+            || !self
+                .ide
+                .municipio_fato_gerador
+                .bytes()
+                .all(|b| b.is_ascii_digit())
+            || self.ide.versao_processo.is_empty()
+        {
+            return Err(NfeError::InvalidField("ide"));
+        }
+        if !(1..=3).contains(&self.emitente.regime_tributario) {
+            return Err(NfeError::InvalidField("CRT"));
+        }
+        if !match self.destinatario.documento.len() {
+            11 => crate::util::validar_cpf_dfe(&self.destinatario.documento),
+            14 => crate::util::validar_cnpj_dfe(&self.destinatario.documento),
+            _ => false,
+        } {
+            return Err(NfeError::InvalidField("documento destinatário"));
+        }
+        if self.pagamento.detalhes.is_empty() {
+            return Err(NfeError::InvalidField("pag.detPag"));
+        }
+        let key = self.access_key()?;
+        let mut xml = String::from(
+            "<NFe xmlns=\"http://www.portalfiscal.inf.br/nfe\"><infNFe versao=\"4.00\" Id=\"NFe",
+        );
+        xml.push_str(&key);
+        xml.push_str("\">");
+        xml.push_str("<ide>");
+        tag(&mut xml, "cUF", format!("{:02}", self.ide.c_uf));
+        tag(&mut xml, "cNF", &self.ide.c_nf);
+        tag(&mut xml, "natOp", &self.ide.natureza_operacao);
+        tag(&mut xml, "mod", "55");
+        tag(&mut xml, "serie", self.ide.serie.to_string());
+        tag(&mut xml, "nNF", self.ide.numero.to_string());
+        tag(&mut xml, "dhEmi", self.ide.data_emissao.xml()?);
+        tag(&mut xml, "tpNF", self.ide.tipo_operacao.to_string());
+        tag(&mut xml, "idDest", self.ide.destino_operacao.to_string());
+        tag(&mut xml, "cMunFG", &self.ide.municipio_fato_gerador);
+        tag(&mut xml, "tpImp", self.ide.tipo_impressao.to_string());
+        tag(&mut xml, "tpEmis", self.ide.tipo_emissao.to_string());
+        tag(&mut xml, "cDV", key[43..].to_string());
+        tag(&mut xml, "tpAmb", self.ide.ambiente.to_string());
+        tag(&mut xml, "finNFe", self.ide.finalidade.to_string());
+        tag(&mut xml, "indFinal", self.ide.consumidor_final.to_string());
+        tag(&mut xml, "indPres", self.ide.presenca_comprador.to_string());
+        tag(&mut xml, "procEmi", self.ide.processo_emissao.to_string());
+        tag(&mut xml, "verProc", &self.ide.versao_processo);
+        xml.push_str("</ide><emit>");
+        tag(&mut xml, "CNPJ", &self.emitente.cnpj);
+        tag(&mut xml, "xNome", &self.emitente.nome);
+        optional_tag(&mut xml, "xFant", &self.emitente.nome_fantasia);
+        write_address(&mut xml, "enderEmit", &self.emitente.endereco);
+        tag(&mut xml, "IE", &self.emitente.inscricao_estadual);
+        tag(&mut xml, "CRT", self.emitente.regime_tributario.to_string());
+        xml.push_str("</emit><dest>");
+        validate_doc(
+            &self.destinatario.documento,
+            "documento destinatário",
+            &[11, 14],
+        )?;
+        tag(
+            &mut xml,
+            if self.destinatario.documento.len() == 11 {
+                "CPF"
+            } else {
+                "CNPJ"
+            },
+            &self.destinatario.documento,
+        );
+        tag(&mut xml, "xNome", &self.destinatario.nome);
+        write_address(&mut xml, "enderDest", &self.destinatario.endereco);
+        tag(
+            &mut xml,
+            "indIEDest",
+            self.destinatario.indicador_ie.to_string(),
+        );
+        optional_tag(&mut xml, "IE", &self.destinatario.inscricao_estadual);
+        optional_tag(&mut xml, "email", &self.destinatario.email);
+        xml.push_str("</dest>");
+        let mut expected_item = 1u16;
+        for item in &self.itens {
+            if item.numero != expected_item {
+                return Err(NfeError::InvalidItemSequence);
+            }
+            if item.produto.ncm.len() != 8
+                || !item.produto.ncm.bytes().all(|b| b.is_ascii_digit())
+                || item.produto.cfop.len() != 4
+                || !item.produto.cfop.bytes().all(|b| b.is_ascii_digit())
+                || item.produto.codigo.is_empty()
+                || item.produto.unidade_comercial.is_empty()
+                || item.produto.unidade_tributavel.is_empty()
+            {
+                return Err(NfeError::InvalidField("det.prod"));
+            }
+            expected_item = expected_item
+                .checked_add(1)
+                .ok_or(NfeError::InvalidItemSequence)?;
+            xml.push_str("<det nItem=\"");
+            let _ = write!(xml, "{}\">", item.numero);
+            xml.push_str("<prod>");
+            tag(&mut xml, "cProd", &item.produto.codigo);
+            tag(
+                &mut xml,
+                "cEAN",
+                item.produto.gtin.as_deref().unwrap_or("SEM GTIN"),
+            );
+            tag(&mut xml, "xProd", &item.produto.descricao);
+            tag(&mut xml, "NCM", &item.produto.ncm);
+            tag(&mut xml, "CFOP", &item.produto.cfop);
+            tag(&mut xml, "uCom", &item.produto.unidade_comercial);
+            tag(&mut xml, "qCom", item.produto.quantidade.format(4)?);
+            tag(&mut xml, "vUnCom", item.produto.valor_unitario.format(10)?);
+            tag(&mut xml, "vProd", item.produto.valor_produto.format(2)?);
+            tag(
+                &mut xml,
+                "cEANTrib",
+                item.produto.gtin.as_deref().unwrap_or("SEM GTIN"),
+            );
+            tag(&mut xml, "uTrib", &item.produto.unidade_tributavel);
+            tag(
+                &mut xml,
+                "qTrib",
+                item.produto.quantidade_tributavel.format(4)?,
+            );
+            tag(
+                &mut xml,
+                "vUnTrib",
+                item.produto.valor_unitario_tributavel.format(10)?,
+            );
+            tag(&mut xml, "indTot", item.produto.indicador_total.to_string());
+            xml.push_str("</prod>");
+            write_tax(&mut xml, &item.imposto)?;
+            xml.push_str("</det>");
+        }
+        xml.push_str("<total><ICMSTot>");
+        for (name, value) in [
+            ("vBC", self.total.base_icms),
+            ("vICMS", self.total.valor_icms),
+            ("vICMSDeson", self.total.valor_icms_desonerado),
+            ("vFCP", self.total.valor_fcp),
+            ("vBCST", self.total.base_icms_st),
+            ("vST", self.total.valor_icms_st),
+            ("vFCPST", self.total.valor_fcp_st),
+            ("vFCPSTRet", self.total.valor_fcp_st_retido),
+            ("vProd", self.total.valor_produtos),
+            ("vFrete", self.total.valor_frete),
+            ("vSeg", self.total.valor_seguro),
+            ("vDesc", self.total.valor_desconto),
+            ("vII", self.total.valor_ii),
+            ("vIPI", self.total.valor_ipi),
+            ("vIPIDevol", self.total.valor_ipi_devolvido),
+            ("vPIS", self.total.valor_pis),
+            ("vCOFINS", self.total.valor_cofins),
+            ("vOutro", self.total.valor_outras_despesas),
+            ("vNF", self.total.valor_nota),
+            ("vTotTrib", self.total.valor_total_tributos),
+        ] {
+            tag(&mut xml, name, value.format(2)?);
+        }
+        xml.push_str("</ICMSTot></total><transp>");
+        tag(
+            &mut xml,
+            "modFrete",
+            self.transporte.modalidade_frete.to_string(),
+        );
+        if let Some(carrier) = &self.transporte.transportador {
+            xml.push_str("<transporta>");
+            if let Some(doc) = &carrier.documento {
+                validate_doc(doc, "documento transportador", &[11, 14])?;
+                tag(&mut xml, if doc.len() == 11 { "CPF" } else { "CNPJ" }, doc);
+            }
+            tag(&mut xml, "xNome", &carrier.nome);
+            optional_tag(&mut xml, "IE", &carrier.inscricao_estadual);
+            optional_tag(&mut xml, "xEnder", &carrier.endereco);
+            optional_tag(&mut xml, "xMun", &carrier.municipio);
+            optional_tag(&mut xml, "UF", &carrier.uf);
+            xml.push_str("</transporta>");
+        }
+        for volume in &self.transporte.volumes {
+            xml.push_str("<vol>");
+            tag(&mut xml, "qVol", volume.quantidade.to_string());
+            optional_tag(&mut xml, "esp", &volume.especie);
+            optional_tag(&mut xml, "marca", &volume.marca);
+            optional_tag(&mut xml, "nVol", &volume.numeracao);
+            tag(&mut xml, "pesoL", volume.peso_liquido.format(3)?);
+            tag(&mut xml, "pesoB", volume.peso_bruto.format(3)?);
+            xml.push_str("</vol>");
+        }
+        xml.push_str("</transp><pag>");
+        for payment in &self.pagamento.detalhes {
+            if payment.meio_pagamento.len() != 2
+                || !payment.meio_pagamento.bytes().all(|b| b.is_ascii_digit())
+                || payment
+                    .indicador_pagamento
+                    .is_some_and(|indicator| indicator > 1)
+            {
+                return Err(NfeError::InvalidField("detPag"));
+            }
+            xml.push_str("<detPag>");
+            if let Some(ind) = payment.indicador_pagamento {
+                tag(&mut xml, "indPag", ind.to_string());
+            }
+            tag(&mut xml, "tPag", &payment.meio_pagamento);
+            tag(&mut xml, "vPag", payment.valor.format(2)?);
+            xml.push_str("</detPag>");
+        }
+        xml.push_str("</pag></infNFe></NFe>");
+        Ok(xml)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn address() -> Address {
+        Address {
+            logradouro: "Rua <A> & B".into(),
+            numero: "100".into(),
+            complemento: None,
+            bairro: "Centro".into(),
+            codigo_municipio: "3550308".into(),
+            municipio: "São Paulo".into(),
+            uf: "SP".into(),
+            cep: "01001000".into(),
+            codigo_pais: "1058".into(),
+            pais: "BRASIL".into(),
+            telefone: None,
+        }
+    }
+
+    fn valid_invoice() -> Nfe {
+        let date = EmissionDateTime {
+            year: 2026,
+            month: 11,
+            day: 30,
+            hour: 12,
+            minute: 30,
+            second: 0,
+            offset: "-03:00".into(),
+        };
+        let amount = Decimal::new(1250, 2);
+        Nfe {
+            ide: NfeIde {
+                c_uf: 35,
+                c_nf: "12345678".into(),
+                natureza_operacao: "VENDA DE MERCADORIA".into(),
+                serie: 1,
+                numero: 25,
+                data_emissao: date,
+                tipo_operacao: 1,
+                destino_operacao: 1,
+                municipio_fato_gerador: "3550308".into(),
+                tipo_impressao: 1,
+                tipo_emissao: 1,
+                finalidade: 1,
+                consumidor_final: 1,
+                presenca_comprador: 1,
+                processo_emissao: 0,
+                versao_processo: "acbr-rust 0.1".into(),
+                ambiente: 2,
+            },
+            emitente: NfeEmitter {
+                cnpj: "11222333000181".into(),
+                nome: "Emitente & Cia".into(),
+                nome_fantasia: None,
+                endereco: address(),
+                inscricao_estadual: "110042490114".into(),
+                regime_tributario: 3,
+            },
+            destinatario: NfeRecipient {
+                documento: "12345678909".into(),
+                nome: "Consumidor".into(),
+                endereco: address(),
+                indicador_ie: 9,
+                inscricao_estadual: None,
+                email: Some("nf@example.test".into()),
+            },
+            itens: vec![NfeItem {
+                numero: 1,
+                produto: NfeProduct {
+                    codigo: "P1".into(),
+                    gtin: None,
+                    descricao: "Produto de teste".into(),
+                    ncm: "22030000".into(),
+                    cfop: "5102".into(),
+                    unidade_comercial: "UN".into(),
+                    quantidade: Decimal::new(1, 0),
+                    valor_unitario: amount,
+                    valor_produto: amount,
+                    unidade_tributavel: "UN".into(),
+                    quantidade_tributavel: Decimal::new(1, 0),
+                    valor_unitario_tributavel: amount,
+                    indicador_total: 1,
+                },
+                imposto: NfeTax {
+                    icms: IcmsTax::Icms00 {
+                        origem: 0,
+                        modalidade_bc: 3,
+                        base: amount,
+                        aliquota: Decimal::new(1800, 2),
+                        valor: Decimal::new(225, 2),
+                    },
+                    pis: PisTax::Aliquota {
+                        cst: "01".into(),
+                        base: amount,
+                        aliquota: Decimal::new(165, 2),
+                        valor: Decimal::new(21, 2),
+                    },
+                    cofins: CofinsTax::Aliquota {
+                        cst: "01".into(),
+                        base: amount,
+                        aliquota: Decimal::new(760, 2),
+                        valor: Decimal::new(95, 2),
+                    },
+                },
+            }],
+            total: NfeIcmsTotal {
+                base_icms: amount,
+                valor_icms: Decimal::new(225, 2),
+                valor_produtos: amount,
+                valor_pis: Decimal::new(21, 2),
+                valor_cofins: Decimal::new(95, 2),
+                valor_nota: amount,
+                ..Default::default()
+            },
+            transporte: NfeTransport {
+                modalidade_frete: 9,
+                transportador: None,
+                volumes: vec![],
+            },
+            pagamento: NfePayment {
+                detalhes: vec![NfePaymentDetail {
+                    indicador_pagamento: Some(0),
+                    meio_pagamento: "01".into(),
+                    valor: amount,
+                }],
+            },
+        }
+    }
+
+    #[test]
+    fn serializes_ordered_nfe_400_with_escaped_values_and_required_groups() {
+        let xml = valid_invoice().to_xml().unwrap();
+        assert!(xml.starts_with(
+            "<NFe xmlns=\"http://www.portalfiscal.inf.br/nfe\"><infNFe versao=\"4.00\" Id=\"NFe"
+        ));
+        assert!(xml.contains("<mod>55</mod><serie>1</serie><nNF>25</nNF>"));
+        assert!(xml.contains("Rua &lt;A&gt; &amp; B"));
+        for required in [
+            "<emit>",
+            "<dest>",
+            "<det nItem=\"1\">",
+            "<ICMS00>",
+            "<PISAliq>",
+            "<COFINSAliq>",
+            "<ICMSTot>",
+            "<transp>",
+            "<pag>",
+        ] {
+            assert!(xml.contains(required), "missing {required}");
+        }
+        assert!(xml.find("<ide>").unwrap() < xml.find("<emit>").unwrap());
+        assert!(xml.find("<emit>").unwrap() < xml.find("<dest>").unwrap());
+        assert!(xml.find("<dest>").unwrap() < xml.find("<det ").unwrap());
+        assert!(
+            xml.contains("<qCom>1.0000</qCom><vUnCom>12.5000000000</vUnCom><vProd>12.50</vProd>")
+        );
+    }
+
+    #[test]
+    fn access_key_is_44_digits_and_matches_inf_nfe_id_and_dv() {
+        let invoice = valid_invoice();
+        let key = invoice.access_key().unwrap();
+        assert_eq!(key.len(), 44);
+        assert!(key.bytes().all(|b| b.is_ascii_digit()));
+        assert!(validar_chave(&key));
+        let xml = invoice.to_xml().unwrap();
+        assert!(xml.contains(&format!("Id=\"NFe{key}\"")));
+        assert!(xml.contains(&format!("<cDV>{}</cDV>", &key[43..])));
+    }
+
+    #[test]
+    fn rejects_nonsequential_items_and_invalid_access_key_inputs() {
+        let mut invoice = valid_invoice();
+        invoice.itens[0].numero = 2;
+        assert_eq!(invoice.to_xml(), Err(NfeError::InvalidItemSequence));
+        let mut invoice = valid_invoice();
+        invoice.ide.c_nf = "123".into();
+        assert_eq!(invoice.access_key(), Err(NfeError::InvalidField("cNF")));
+    }
+}
