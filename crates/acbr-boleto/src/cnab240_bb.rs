@@ -332,12 +332,16 @@ fn detail_records(
     let interest_amount = cents_field(title.juros_diario, 15)?;
     let (discount_code, discount_date) = match (&title.data_desconto, title.desconto > 0.0) {
         (Some(date), true) => ("1", date_ddmmyyyy(*date)?),
+        (None, true) => ("3", "00000000".into()),
         _ => ("0", "00000000".into()),
     };
     let discount = cents_field(title.desconto, 15)?;
     let iof = cents_field(title.iof, 15)?;
     let rebate = cents_field(title.abatimento, 15)?;
-    let delay_days = format!("{:03}", u16::from(title.dias_protesto).min(999));
+    if title.dias_protesto > 99 {
+        return Err(BoletoError::InvalidRecordField);
+    }
+    let delay_days = format!("{:02}", title.dias_protesto);
     let protest_code = if title.dias_protesto > 0 { "1" } else { "3" };
 
     let mut p = String::new();
@@ -375,7 +379,7 @@ fn detail_records(
         "3"
     });
     p.push_str(if title.dias_protesto > 0 {
-        &delay_days[1..]
+        &delay_days
     } else {
         "00"
     });
@@ -680,6 +684,7 @@ mod remittance_tests {
         }
         assert_eq!(&remittance.registros[2][57..62], "71122");
         assert_eq!(&remittance.registros[2][85..100], "000000000012345");
+        assert_eq!(&remittance.registros[2][106..108], "01");
         assert_eq!(&remittance.registros[6][7..8], "5");
         assert_eq!(&remittance.registros[6][17..23], "000006");
         assert_eq!(&remittance.registros[7][7..8], "9");
