@@ -11,10 +11,12 @@ mod cnab400_bb;
 mod cnab400_bradesco;
 pub use cnab400_bradesco::{BradescoCnab400Avalista, BradescoCnab400Titulo};
 mod cnab400_return_bb;
+mod cnab400_unicred_sc;
 pub use cnab240_bb::{BancoBrasilCnab240Headers, BancoBrasilCnab240Remessa};
 pub use cnab240_return_bb::{
     BancoBrasilCnab240CabecalhoRetorno, BancoBrasilCnab240Retorno, BancoBrasilCnab240TituloRetorno,
 };
+pub use cnab400_unicred_sc::UnicredScCnab400Titulo;
 pub mod conversion;
 mod emission;
 pub mod pricing;
