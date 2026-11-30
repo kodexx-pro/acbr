@@ -6,3 +6,4 @@ license = "LGPL-2.1-or-later"
 description = "Núcleo Rust para boletos bancários do ACBr"
 
 [dependencies]
+serde_json = "1.0.154"
