@@ -18,6 +18,7 @@ mod emission;
 pub mod pricing;
 pub mod webservice;
 pub use pricing::{DadosTituloMensagens, PrazoInstrucao, TipoDesconto};
+pub use webservice::{BoletoWebServiceUrl, ConfiguracaoAmbienteWebService, WebServiceUrlError};
 mod sicredi;
 pub use banks_extra::{
     AlfaLayout, BtgPactualLayout, CoraError, CoraLayout, CredisanLayout, FibraLayout,

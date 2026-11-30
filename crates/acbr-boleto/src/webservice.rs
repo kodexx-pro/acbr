@@ -3,6 +3,7 @@
 //! O transporte HTTP é injetado pelo consumidor.
 
 use crate::conversion::{ambiente_boleto_ws_to_str, AmbienteWebService};
+use std::cell::Cell;
 use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +66,92 @@ impl WebServiceUrls {
             return Err(WebServiceError::UrlNaoDefinida(env));
         }
         Ok(format!("{base}{}", self.path_uri))
+    }
+}
+
+/// Contexto mínimo equivalente ao `TACBrWebService` referenciado pela unit Pascal.
+/// `Cell` preserva a leitura dinâmica do ambiente enquanto o URL object está vivo.
+#[derive(Debug)]
+pub struct ConfiguracaoAmbienteWebService {
+    ambiente: Cell<AmbienteWebService>,
+}
+impl ConfiguracaoAmbienteWebService {
+    pub fn new(ambiente: AmbienteWebService) -> Self {
+        Self {
+            ambiente: Cell::new(ambiente),
+        }
+    }
+    pub fn ambiente(&self) -> AmbienteWebService {
+        self.ambiente.get()
+    }
+    pub fn set_ambiente(&self, ambiente: AmbienteWebService) {
+        self.ambiente.set(ambiente);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebServiceUrlError {
+    UrlNaoDefinida(AmbienteWebService),
+}
+impl std::fmt::Display for WebServiceUrlError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UrlNaoDefinida(env) => write!(
+                f,
+                "A URL {} não foi definida para o metodo",
+                ambiente_boleto_ws_to_str(*env)
+            ),
+        }
+    }
+}
+impl std::error::Error for WebServiceUrlError {}
+
+/// Port integral da unit `ACBrBoletoWS.URL.pas`.
+/// Guarda uma referência ao contexto, como a classe Delphi, para observar troca de ambiente.
+#[derive(Debug)]
+pub struct BoletoWebServiceUrl<'a> {
+    boleto_ws: &'a ConfiguracaoAmbienteWebService,
+    urls: WebServiceUrls,
+}
+impl<'a> BoletoWebServiceUrl<'a> {
+    pub fn new(boleto_ws: &'a ConfiguracaoAmbienteWebService) -> Self {
+        Self {
+            boleto_ws,
+            urls: WebServiceUrls::default(),
+        }
+    }
+    pub fn clear(&mut self) {
+        self.urls.clear();
+    }
+    pub fn set_path_uri(&mut self, path: impl Into<String>) {
+        self.urls.set_path_uri(path);
+    }
+    pub fn path_uri(&self) -> &str {
+        self.urls.path_uri()
+    }
+    pub fn url_producao(&self) -> &str {
+        &self.urls.producao
+    }
+    pub fn set_url_producao(&mut self, url: impl Into<String>) {
+        self.urls.producao = url.into();
+    }
+    pub fn url_homologacao(&self) -> &str {
+        &self.urls.homologacao
+    }
+    pub fn set_url_homologacao(&mut self, url: impl Into<String>) {
+        self.urls.homologacao = url.into();
+    }
+    pub fn url_sandbox(&self) -> &str {
+        &self.urls.sandbox
+    }
+    pub fn set_url_sandbox(&mut self, url: impl Into<String>) {
+        self.urls.sandbox = url.into();
+    }
+    pub fn get_url(&self) -> Result<String, WebServiceUrlError> {
+        let env = self.boleto_ws.ambiente();
+        self.urls
+            .get_url(env)
+            .map_err(|_| WebServiceUrlError::UrlNaoDefinida(env))
     }
 }
 
@@ -348,6 +435,41 @@ fn encode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn complete_pascal_url_unit_tracks_environment_and_clears_all_urls() {
+        let config = ConfiguracaoAmbienteWebService::new(AmbienteWebService::Producao);
+        let mut urls = BoletoWebServiceUrl::new(&config);
+        assert_eq!(urls.url_producao(), "");
+        assert_eq!(
+            urls.get_url().unwrap_err(),
+            WebServiceUrlError::UrlNaoDefinida(AmbienteWebService::Producao)
+        );
+        assert_eq!(
+            urls.get_url().unwrap_err().to_string(),
+            "A URL Produção não foi definida para o metodo"
+        );
+
+        urls.set_url_producao("https://prod.test/");
+        urls.set_url_homologacao("https://hml.test");
+        urls.set_url_sandbox("https://sandbox.test");
+        urls.set_path_uri("/oauth/token");
+        assert_eq!(urls.get_url().unwrap(), "https://prod.test//oauth/token");
+        config.set_ambiente(AmbienteWebService::Homologacao);
+        assert_eq!(urls.get_url().unwrap(), "https://hml.test/oauth/token");
+        config.set_ambiente(AmbienteWebService::Sandbox);
+        assert_eq!(urls.get_url().unwrap(), "https://sandbox.test/oauth/token");
+
+        urls.clear();
+        assert_eq!(urls.url_producao(), "");
+        assert_eq!(urls.url_homologacao(), "");
+        assert_eq!(urls.url_sandbox(), "");
+        assert_eq!(urls.path_uri(), "");
+        assert_eq!(
+            urls.get_url().unwrap_err(),
+            WebServiceUrlError::UrlNaoDefinida(AmbienteWebService::Sandbox)
+        );
+    }
+
     #[test]
     fn url_selection_and_pascal_concatenation() {
         let mut urls = WebServiceUrls {
