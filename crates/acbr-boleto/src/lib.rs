@@ -20,7 +20,7 @@ pub mod webservice;
 pub use pricing::{DadosTituloMensagens, PrazoInstrucao, TipoDesconto};
 mod sicredi;
 pub use banks_extra::{
-    AlfaLayout, BtgPactualLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout,
+    AlfaLayout, BtgPactualLayout, CoraLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout,
     PefisaLayout, UnicredRsLayout, VortxLayout,
 };
 pub use cnab400_bb::{

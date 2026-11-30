@@ -228,6 +228,48 @@ impl BankLayout for UnicredRsLayout {
     }
 }
 
+/// Layout Cora (403). A unit usa os oito primeiros dígitos do CPF/CNPJ do cedente,
+/// número nosso com 10 posições e carteira com 2 posições no campo livre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoraLayout {
+    pub documento_cedente: String,
+    pub agencia: String,
+}
+impl CoraLayout {
+    /// Equivalente a `MontarCampoCodigoCedente` da unit Pascal.
+    pub fn campo_codigo_cedente(&self) -> &str {
+        &self.agencia
+    }
+
+    /// Prefixo documental de 8 posições seguido do nosso número como informado no título.
+    pub fn campo_nosso_numero(&self, title: &Titulo) -> Result<String, BoletoError> {
+        let doc = digits(&self.documento_cedente);
+        if doc.len() < 8 || !title.nosso_numero.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        Ok(format!("{}{}", &doc[..8], title.nosso_numero))
+    }
+}
+impl BankLayout for CoraLayout {
+    fn bank_code(&self) -> &str {
+        "403"
+    }
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+        let nosso_numero = numeric_field(&title.nosso_numero, 10)?;
+        let carteira = numeric_field(&title.carteira, 2)?;
+        let campo_nosso_numero = self.campo_nosso_numero(title)?;
+        if campo_nosso_numero.len() != 18 {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        check_free_field(format!(
+            "00000{}{}{}",
+            &campo_nosso_numero[..8],
+            nosso_numero,
+            carteira
+        ))
+    }
+}
+
 /// Campo livre Vórtx (310); o dígito calculado pela unit não integra o campo de 25 posições.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VortxLayout {
@@ -276,6 +318,25 @@ mod tests {
             instrucoes: vec![],
             pagador: Pagador::default(),
         }
+    }
+
+    #[test]
+    fn builds_cora_barcode_field_and_common_fields() {
+        let mut t = title();
+        t.nosso_numero = "1234567890".into();
+        t.carteira = "17".into();
+        let layout = CoraLayout {
+            documento_cedente: "12.345.678/0001-90".into(),
+            agencia: "0001".into(),
+        };
+        assert_eq!(layout.bank_code(), "403");
+        assert_eq!(layout.campo_codigo_cedente(), "0001");
+        assert_eq!(layout.campo_nosso_numero(&t).unwrap(), "123456781234567890");
+        assert_eq!(layout.free_field(&t).unwrap(), "0000012345678123456789017");
+        assert_eq!(layout.barcode(&t).unwrap().len(), 44);
+
+        t.nosso_numero = "123".into();
+        assert_eq!(layout.free_field(&t), Err(BoletoError::InvalidFreeField));
     }
 
     #[test]
