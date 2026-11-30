@@ -397,33 +397,101 @@ pub struct BancoBrasilLayout {
     pub conta: String,
     pub carteira: String,
 }
+impl BancoBrasilLayout {
+    /// Formata o nosso número segundo o convênio e carteira da unit ACBrBancoBrasil.
+    pub fn formatar_nosso_numero(
+        convenio: &str,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<String, BoletoError> {
+        if convenio.is_empty()
+            || convenio.len() > 7
+            || carteira.is_empty()
+            || !convenio.bytes().all(|b| b.is_ascii_digit())
+            || !carteira.bytes().all(|b| b.is_ascii_digit())
+            || !nosso_numero.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        if convenio.len() == 6 && matches!(carteira, "16" | "18") && nosso_numero.len() > 10 {
+            return numeric_field(nosso_numero, 17);
+        }
+        match convenio.len() {
+            1..=4 => Ok(format!(
+                "{}{}",
+                numeric_field(convenio, 4)?,
+                numeric_field(nosso_numero, 7)?
+            )),
+            5..=6 => Ok(format!(
+                "{}{}",
+                numeric_field(convenio, 6)?,
+                numeric_field(nosso_numero, 5)?
+            )),
+            7 => {
+                let suffix = if nosso_numero.len() > 10 {
+                    &nosso_numero[nosso_numero.len() - 10..]
+                } else {
+                    nosso_numero
+                };
+                Ok(format!(
+                    "{}{}",
+                    numeric_field(convenio, 7)?,
+                    numeric_field(suffix, 10)?
+                ))
+            }
+            _ => Err(BoletoError::InvalidFreeField),
+        }
+    }
+
+    /// DV do nosso número do BB (módulo 11, pesos 2 a 9; 10/11 representados por X).
+    pub fn digito_nosso_numero(numero_formatado: &str) -> Result<char, BoletoError> {
+        if numero_formatado.is_empty() || !numero_formatado.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let sum: u32 = numero_formatado
+            .bytes()
+            .rev()
+            .enumerate()
+            .map(|(i, b)| u32::from(b - b'0') * (2 + (i as u32 % 8)))
+            .sum();
+        let dv = 11 - sum % 11;
+        Ok(if dv >= 10 {
+            'X'
+        } else {
+            char::from(b'0' + dv as u8)
+        })
+    }
+}
 impl BankLayout for BancoBrasilLayout {
     fn bank_code(&self) -> &str {
         "001"
     }
     fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
-        if !self.convenio.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(BoletoError::InvalidFreeField);
-        }
-        let nn = self.nosso_numero_formatado.clone();
-        let field = if self.convenio.len() == 6 && nn.len() == 17 {
+        let nn = &self.nosso_numero_formatado;
+        let field = if self.convenio.len() == 6
+            && nn.len() == 17
+            && matches!(self.carteira.as_str(), "16" | "18")
+        {
             format!(
                 "{}{}21",
                 numeric_field(&self.convenio, 6)?,
-                numeric_field(&nn, 17)?
+                numeric_field(nn, 17)?
             )
         } else if self.convenio.len() == 7 {
-            format!("000000{nn}")
+            format!(
+                "000000{}{}",
+                numeric_field(nn, 17)?,
+                numeric_field(&self.carteira, 2)?
+            )
         } else {
             format!(
                 "{}{}{}{}",
-                numeric_field(&nn, nn.len())?,
+                numeric_field(nn, 11)?,
                 numeric_field(&self.agencia, 4)?,
                 numeric_field(&self.conta, 8)?,
-                numeric_field(&self.carteira, 1)?
+                numeric_field(&self.carteira, 2)?
             )
         };
-
         if field.len() == 25 && field.bytes().all(|b| b.is_ascii_digit()) {
             Ok(field)
         } else {
@@ -927,6 +995,90 @@ mod tests {
         assert_eq!(output.lines().count(), 3);
     }
     #[test]
+    fn banco_brasil_formats_our_number_and_free_field_by_agreement() {
+        assert_eq!(
+            BancoBrasilLayout::formatar_nosso_numero("1234", "17", "98765").unwrap(),
+            "12340098765"
+        );
+        assert_eq!(
+            BancoBrasilLayout::formatar_nosso_numero("12345", "11", "12345").unwrap(),
+            "01234512345"
+        );
+        assert_eq!(
+            BancoBrasilLayout::formatar_nosso_numero("1234567", "17", "123456789012").unwrap(),
+            "12345673456789012"
+        );
+        assert_eq!(
+            BancoBrasilLayout::formatar_nosso_numero("123456", "18", "12345678901234567").unwrap(),
+            "12345678901234567"
+        );
+        assert_eq!(
+            BancoBrasilLayout::digito_nosso_numero("12345678901").unwrap(),
+            'X'
+        );
+        let special = BancoBrasilLayout {
+            convenio: "123456".into(),
+            nosso_numero_formatado: "12345678901234567".into(),
+            agencia: "1234".into(),
+            conta: "12345678".into(),
+            carteira: "18".into(),
+        };
+        let title_for_special = Titulo {
+            nosso_numero: String::new(),
+            numero_documento: String::new(),
+            especie: String::new(),
+            aceite: false,
+            data_documento: None,
+            data_processamento: None,
+            vencimento: Date::new(2025, 2, 22).unwrap(),
+            valor: 1.0,
+            carteira: "18".into(),
+            instrucoes: vec![],
+            pagador: Pagador::default(),
+        };
+        assert_eq!(
+            special.free_field(&title_for_special).unwrap(),
+            "1234561234567890123456721"
+        );
+
+        let title = Titulo {
+            nosso_numero: String::new(),
+            numero_documento: String::new(),
+            especie: String::new(),
+            aceite: false,
+            data_documento: None,
+            data_processamento: None,
+            vencimento: Date::new(2025, 2, 22).unwrap(),
+            valor: 1.0,
+            carteira: "17".into(),
+            instrucoes: vec![],
+            pagador: Pagador::default(),
+        };
+        let regular = BancoBrasilLayout {
+            convenio: "1234".into(),
+            nosso_numero_formatado: "12340098765".into(),
+            agencia: "1234".into(),
+            conta: "12345678".into(),
+            carteira: "17".into(),
+        };
+        assert_eq!(
+            regular.free_field(&title).unwrap(),
+            "1234009876512341234567817"
+        );
+        let convenio7 = BancoBrasilLayout {
+            convenio: "1234567".into(),
+            nosso_numero_formatado: "12345673456789012".into(),
+            agencia: "1234".into(),
+            conta: "12345678".into(),
+            carteira: "17".into(),
+        };
+        assert_eq!(
+            convenio7.free_field(&title).unwrap(),
+            "0000001234567345678901217"
+        );
+    }
+
+    #[test]
     fn builds_major_bank_free_fields() {
         let title = Titulo {
             nosso_numero: String::new(),
@@ -1011,12 +1163,12 @@ mod tests {
         assert_eq!(c6.free_field(&title).unwrap(), "1234567890121234567890014");
         let bb = BancoBrasilLayout {
             convenio: "123456".into(),
-            nosso_numero_formatado: "12345678901234567".into(),
+            nosso_numero_formatado: "12345678901".into(),
             agencia: "1234".into(),
             conta: "12345678".into(),
             carteira: "17".into(),
         };
-        assert_eq!(bb.free_field(&title).unwrap(), "1234561234567890123456721");
+        assert_eq!(bb.free_field(&title).unwrap(), "1234567890112341234567817");
         let sicoob = SicoobLayout {
             carteira: "1".into(),
             agencia: "1234".into(),
