@@ -15,6 +15,8 @@ pub use cnab240_return_bb::{
 };
 pub mod conversion;
 mod emission;
+pub mod pricing;
+pub use pricing::{DadosTituloMensagens, TipoDesconto};
 mod sicredi;
 pub use banks_extra::{
     AlfaLayout, BtgPactualLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout,
