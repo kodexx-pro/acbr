@@ -9,7 +9,7 @@ Port independente da unit `Fontes/ACBrTCP/ACBrIBGE.pas`, snapshot SVN `r49422` d
 | API Pascal / comportamento | Rust |
 | --- | --- |
 | `TACBrIBGEUF`, `TACBrIBGECidade`, `AsString` | `IbgeUf`, `IbgeMunicipality`, `as_string` / `from_string`; mantém os registros pipe-delimited usados pelo cache. |
-| Listas de UFs/municípios, ordenação e busca | Vetores públicos do client; busca por código, UF e nome (exata ou prefixo), com ordenação determinística. |
+| Listas de UFs/municípios, ordenação e busca | Vetores públicos do client; `sort_ufs_by_code/name`, `sort_municipalities_by_code/name`; busca por código, UF e nome (exata ou prefixo), com ordenação determinística. |
 | `ObterUFs`, `ObterCidades` geral/por código | `fetch_ufs`, `fetch_municipalities`, `fetch_municipalities_uf`. |
 | Estatísticas de área e população de UF/cidade | `fetch_uf_statistics`, `fetch_municipality_statistics`, `fetch_uf_municipality_statistics`, `fetch_municipality_statistics_list`. A busca em lote limita cada requisição a 25 municípios, como o componente. |
 | `IgnorarCaixaEAcentos` | `ignore_case_accents` e normalização de busca/cache; use `set_ignore_case_accents` para invalidar a leitura de cache já feita. |

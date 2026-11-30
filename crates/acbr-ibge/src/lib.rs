@@ -461,6 +461,20 @@ impl<T: HttpTransport> IbgeClient<T> {
         self.save_cache_if_enabled()?;
         Ok(&self.municipalities)
     }
+    pub fn sort_ufs_by_code(&mut self) {
+        self.ufs.sort_by_key(|u| u.cod_uf);
+    }
+    pub fn sort_ufs_by_name(&mut self) {
+        self.ufs.sort_by(|a, b| a.nome.cmp(&b.nome));
+    }
+    pub fn sort_municipalities_by_code(&mut self) {
+        self.municipalities.sort_by_key(|c| c.cod_municipio);
+    }
+    pub fn sort_municipalities_by_name(&mut self) {
+        self.municipalities
+            .sort_by(|a, b| a.municipio_idx.cmp(&b.municipio_idx));
+    }
+
     pub fn uf_to_code(&mut self, uf: &str) -> Result<i32, IbgeError> {
         self.fetch_ufs()?;
         Ok(self
