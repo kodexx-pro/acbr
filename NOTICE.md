@@ -157,3 +157,8 @@ Commit `725d2b87b8b0ba135502c5ea9a98e60906b49751` do espelho ACBr (snapshot SVN 
 ### `Fontes/ACBrTCP/ACBrCEP.pas`
 
 Snapshot de referência do espelho ACBr, commit `6ee2f9617f3c8ac9ed5cfe2775509b8e32f0a47c` (arquivo alterado nesse commit). O cabeçalho da unit declara direitos autorais do Projeto ACBr e licença LGPL 2.1 ou posterior. O port independente está em `crates/acbr-cep`; provedores e serviços externos continuam sujeitos aos seus próprios termos e disponibilidade.
+
+
+### `Fontes/ACBrBoleto/ACBrBoleto.pas`
+
+Snapshot do espelho ACBr, commit `5501b101a917c819a4d57bd32a30fbe805590d7e` (arquivo atualizado nesse commit). O cabeçalho da unit declara direitos autorais do Projeto ACBr e licença LGPL 2.1 ou posterior. Este corte Rust independente está em `crates/acbr-boleto`; confira o estado real da cobertura em `docs/ACBRBOLETO_REVIEW.md`.

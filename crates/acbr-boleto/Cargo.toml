@@ -1,0 +1,8 @@
+[package]
+name = "acbr-boleto"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-2.1-or-later"
+description = "Núcleo Rust para boletos bancários do ACBr"
+
+[dependencies]

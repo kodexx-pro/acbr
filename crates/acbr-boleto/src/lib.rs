@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! Núcleo portável de boleto: código de barras, linha digitável e fator de vencimento.
+//! Banco/convênio devem fornecer o campo livre conforme o manual homologado da instituição.
+
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Date {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+}
+impl Date {
+    pub fn new(year: i32, month: u32, day: u32) -> Result<Self, BoletoError> {
+        if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
+            return Err(BoletoError::InvalidDate);
+        }
+        Ok(Self { year, month, day })
+    }
+    pub fn days_since(self, other: Self) -> i64 {
+        days_from_civil(self) - days_from_civil(other)
+    }
+    pub fn add_days(self, days: i64) -> Result<Self, BoletoError> {
+        civil_from_days(days_from_civil(self) + days).ok_or(BoletoError::InvalidDate)
+    }
+}
+fn leap(y: i32) -> bool {
+    y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+}
+fn days_in_month(y: i32, m: u32) -> u32 {
+    match m {
+        2 if leap(y) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+fn days_from_civil(d: Date) -> i64 {
+    let y = d.year - i32::from(d.month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = d.month as i32 + if d.month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d.day as i32 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    (era * 146097 + doe - 719468) as i64
+}
+fn civil_from_days(z: i64) -> Option<Date> {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + i64::from(month <= 2);
+    Some(Date {
+        year: i32::try_from(year).ok()?,
+        month: u32::try_from(month).ok()?,
+        day: u32::try_from(day).ok()?,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoletoError {
+    InvalidDate,
+    InvalidBankCode,
+    InvalidAmount,
+    InvalidFreeField,
+    InvalidBarcode,
+    InvalidDigitLine,
+    InvalidPayer,
+    InvalidState,
+    InvalidPostalCode,
+    InvalidRecordField,
+}
+impl fmt::Display for BoletoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for BoletoError {}
+
+/// Regra FEBRABAN vigente no snapshot ACBr: fator cíclico iniciado em 1000 em 03/07/2000.
+pub fn fator_vencimento(date: Date) -> String {
+    let base = Date {
+        year: 2000,
+        month: 7,
+        day: 3,
+    };
+    format!(
+        "{:04}",
+        (date.days_since(base).rem_euclid(9000) + 1000).max(0)
+    )
+}
+pub fn data_por_fator(factor: u32, ciclo_2025: bool) -> Result<Option<Date>, BoletoError> {
+    if factor == 0 {
+        return Ok(None);
+    }
+    let (base, offset) = if ciclo_2025 {
+        (
+            Date {
+                year: 2025,
+                month: 2,
+                day: 22,
+            },
+            i64::from(factor) - 1000,
+        )
+    } else {
+        (
+            Date {
+                year: 1997,
+                month: 10,
+                day: 7,
+            },
+            i64::from(factor),
+        )
+    };
+    Ok(Some(base.add_days(offset)?))
+}
+
+pub fn modulo10(digits: &str) -> Result<u8, BoletoError> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BoletoError::InvalidBarcode);
+    }
+    let sum: u32 = digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| {
+            let n = (b - b'0') as u32 * if i % 2 == 0 { 2 } else { 1 };
+            n / 10 + n % 10
+        })
+        .sum();
+    Ok(((10 - sum % 10) % 10) as u8)
+}
+pub fn modulo11_barcode(digits: &str) -> Result<u8, BoletoError> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BoletoError::InvalidBarcode);
+    }
+    let sum: u32 = digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| (b - b'0') as u32 * (2 + (i % 8) as u32))
+        .sum();
+    let dv = 11 - sum % 11;
+    Ok(if dv == 0 || dv > 9 { 1 } else { dv as u8 })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Boleto {
+    pub bank_code: String,
+    pub currency_code: char,
+    pub due_date: Date,
+    pub amount: f64,
+    /// Os 25 dígitos são específicos do banco, carteira e convênio.
+    pub free_field: String,
+}
+impl Boleto {
+    pub fn barcode(&self) -> Result<String, BoletoError> {
+        if self.bank_code.len() != 3 || !self.bank_code.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(BoletoError::InvalidBankCode);
+        }
+        if self.currency_code != '9' {
+            return Err(BoletoError::InvalidBankCode);
+        }
+        if !self.amount.is_finite() || self.amount < 0.0 || self.amount > 99_999_999.99 {
+            return Err(BoletoError::InvalidAmount);
+        }
+        if self.free_field.len() != 25 || !self.free_field.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let cents = (self.amount * 100.0).round() as u64;
+        let first = format!(
+            "{}{}{}{:010}{}",
+            self.bank_code,
+            self.currency_code,
+            fator_vencimento(self.due_date),
+            cents,
+            self.free_field
+        );
+        let dv = modulo11_barcode(&first)?;
+        Ok(format!("{}{}{}", &first[..4], dv, &first[4..]))
+    }
+    pub fn linha_digitavel(&self) -> Result<String, BoletoError> {
+        linha_digitavel(&self.barcode()?)
+    }
+}
+
+pub fn linha_digitavel(barcode: &str) -> Result<String, BoletoError> {
+    if barcode.len() != 44 || !barcode.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BoletoError::InvalidBarcode);
+    }
+    let field1 = format!("{}{}", &barcode[..4], &barcode[19..24]);
+    let field2 = &barcode[24..34];
+    let field3 = &barcode[34..44];
+    Ok(format!(
+        "{}.{}{} {}.{}{} {}.{}{} {} {}",
+        &field1[..5],
+        &field1[5..],
+        modulo10(&field1)?,
+        &field2[..5],
+        &field2[5..],
+        modulo10(field2)?,
+        &field3[..5],
+        &field3[5..],
+        modulo10(field3)?,
+        &barcode[4..5],
+        &barcode[5..19]
+    ))
+}
+pub fn validar_codigo_barras(barcode: &str) -> Result<bool, BoletoError> {
+    if barcode.len() != 44 || !barcode.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(false);
+    }
+    let mut base = String::with_capacity(43);
+    base.push_str(&barcode[..4]);
+    base.push_str(&barcode[5..]);
+    Ok(modulo11_barcode(&base)? == barcode.as_bytes()[4] - b'0')
+}
+
+/// Dados de cadastro do pagador para emissão e registros.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pagador {
+    pub nome: String,
+    pub documento: String,
+    pub endereco: String,
+    pub bairro: String,
+    pub cidade: String,
+    pub uf: String,
+    pub cep: String,
+    pub email: String,
+}
+/// Dados comuns de um título, separados das particularidades de cada banco.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Titulo {
+    pub nosso_numero: String,
+    pub numero_documento: String,
+    pub especie: String,
+    pub aceite: bool,
+    pub data_documento: Option<Date>,
+    pub data_processamento: Option<Date>,
+    pub vencimento: Date,
+    pub valor: f64,
+    pub carteira: String,
+    pub instrucoes: Vec<String>,
+    pub pagador: Pagador,
+}
+impl Titulo {
+    pub fn validar(&self) -> Result<(), BoletoError> {
+        if !self.valor.is_finite() || self.valor < 0.0 || self.valor > 99_999_999.99 {
+            return Err(BoletoError::InvalidAmount);
+        }
+        if self.pagador.nome.trim().is_empty() || self.pagador.documento.trim().is_empty() {
+            return Err(BoletoError::InvalidPayer);
+        }
+        if self.pagador.uf.len() != 2 || !self.pagador.uf.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return Err(BoletoError::InvalidState);
+        }
+        if !self.pagador.cep.is_empty()
+            && self
+                .pagador
+                .cep
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .count()
+                != 8
+        {
+            return Err(BoletoError::InvalidPostalCode);
+        }
+        Ok(())
+    }
+}
+
+/// Abstração explícita para layout bancário: cada instituição calcula seu próprio campo livre.
+pub trait BankLayout {
+    fn bank_code(&self) -> &str;
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError>;
+    fn barcode(&self, title: &Titulo) -> Result<String, BoletoError> {
+        Boleto {
+            bank_code: self.bank_code().to_owned(),
+            currency_code: '9',
+            due_date: title.vencimento,
+            amount: title.valor,
+            free_field: self.free_field(title)?,
+        }
+        .barcode()
+    }
+}
+
+/// Construtor de registros posicionais com limites de largura e padding determinísticos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedWidthRecord {
+    width: usize,
+    fields: Vec<(usize, usize, String)>,
+}
+impl FixedWidthRecord {
+    pub fn new(width: usize) -> Self {
+        Self {
+            width,
+            fields: Vec::new(),
+        }
+    }
+    pub fn set(
+        &mut self,
+        start: usize,
+        length: usize,
+        value: &str,
+        align_right: bool,
+        pad: char,
+    ) -> Result<(), BoletoError> {
+        if start == 0
+            || length == 0
+            || start.saturating_sub(1).saturating_add(length) > self.width
+            || value.chars().count() > length
+        {
+            return Err(BoletoError::InvalidRecordField);
+        }
+        self.fields.push((
+            start - 1,
+            length,
+            format_field(value, length, align_right, pad),
+        ));
+        Ok(())
+    }
+    pub fn render(&self, fill: char) -> String {
+        let mut out = vec![fill; self.width];
+        for (start, length, value) in &self.fields {
+            out[*start..*start + *length].copy_from_slice(&value.chars().collect::<Vec<_>>());
+        }
+        out.into_iter().collect()
+    }
+}
+fn format_field(value: &str, width: usize, right: bool, pad: char) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let gap = width - chars.len();
+    if right {
+        std::iter::repeat(pad).take(gap).chain(chars).collect()
+    } else {
+        chars
+            .into_iter()
+            .chain(std::iter::repeat(pad).take(gap))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn date_roundtrip_and_leap() {
+        let d = Date::new(2024, 2, 29).unwrap();
+        assert_eq!(d.add_days(1).unwrap(), Date::new(2024, 3, 1).unwrap());
+        assert_eq!(Date::new(2023, 2, 29), Err(BoletoError::InvalidDate));
+    }
+    #[test]
+    fn due_factor_cycle_matches_acbr_snapshot() {
+        assert_eq!(fator_vencimento(Date::new(2025, 2, 21).unwrap()), "9999");
+        assert_eq!(fator_vencimento(Date::new(2025, 2, 22).unwrap()), "1000");
+        assert_eq!(
+            data_por_fator(1000, true).unwrap(),
+            Some(Date::new(2025, 2, 22).unwrap())
+        );
+    }
+    #[test]
+    fn modulo_checks_known_digits() {
+        assert_eq!(modulo10("001905009"), Ok(5));
+        assert_eq!(
+            modulo11_barcode("00190500954014481606906809350314337370000000100"),
+            Ok(1)
+        );
+    }
+    #[test]
+    fn creates_valid_44_digit_barcode_and_linha() {
+        let b = Boleto {
+            bank_code: "001".into(),
+            currency_code: '9',
+            due_date: Date::new(2025, 2, 22).unwrap(),
+            amount: 123.45,
+            free_field: "1234567890123456789012345".into(),
+        };
+        let barcode = b.barcode().unwrap();
+        assert_eq!(barcode.len(), 44);
+        assert!(validar_codigo_barras(&barcode).unwrap());
+        assert_eq!(
+            b.linha_digitavel()
+                .unwrap()
+                .replace(" ", "")
+                .replace(".", "")
+                .len(),
+            47
+        );
+    }
+    #[test]
+    fn validates_required_data() {
+        let b = Boleto {
+            bank_code: "1".into(),
+            currency_code: '9',
+            due_date: Date::new(2025, 1, 1).unwrap(),
+            amount: 1.0,
+            free_field: "0".repeat(25),
+        };
+        assert_eq!(b.barcode(), Err(BoletoError::InvalidBankCode));
+    }
+    #[test]
+    fn fixed_width_records_pad_and_reject_overflow() {
+        let mut record = FixedWidthRecord::new(10);
+        record.set(1, 3, "001", true, '0').unwrap();
+        record.set(4, 7, "ACBR", false, ' ').unwrap();
+        assert_eq!(record.render(' '), "001ACBR   ");
+        assert_eq!(
+            record.set(9, 4, "FAIL", false, ' '),
+            Err(BoletoError::InvalidRecordField)
+        );
+    }
+    #[test]
+    fn title_validation_checks_payer_and_cep() {
+        let title = Titulo {
+            nosso_numero: "123".into(),
+            numero_documento: "NF-1".into(),
+            especie: "DM".into(),
+            aceite: false,
+            data_documento: None,
+            data_processamento: None,
+            vencimento: Date::new(2025, 2, 22).unwrap(),
+            valor: 10.0,
+            carteira: "17".into(),
+            instrucoes: vec![],
+            pagador: Pagador {
+                nome: "Pessoa".into(),
+                documento: "12345678901".into(),
+                uf: "SC".into(),
+                cep: "89801000".into(),
+                ..Default::default()
+            },
+        };
+        assert_eq!(title.validar(), Ok(()));
+    }
+}
