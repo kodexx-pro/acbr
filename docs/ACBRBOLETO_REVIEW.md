@@ -10,7 +10,7 @@ Este primeiro corte implementa em `crates/acbr-boleto` o núcleo comum independe
 - Fator FEBRABAN conforme o algoritmo de `TACBrBancoClass.CalcularFatorVencimento`, com ciclo 1000–9999 e reset em 22/02/2025.
 - Módulo 10, módulo 11 do código de barras, código de barras de 44 dígitos e linha digitável de 47 dígitos.
 - Estruturas comuns de título e pagador com validação básica.
-- Trait `BankLayout` para campo livre específico da instituição, com adaptadores iniciais para Itaú (341), Bradesco (237) e Santander (033).
+- Trait `BankLayout` para campo livre específico da instituição, com adaptadores para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104) e Sicoob (756).
 - Escrita de registros por posições com controle de largura, alinhamento e preenchimento.
 
 ## Estado de compatibilidade

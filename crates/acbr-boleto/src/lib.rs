@@ -386,6 +386,140 @@ impl BankLayout for SantanderLayout {
     }
 }
 
+/// Campo livre do Banco do Brasil (001), com o número já formatado pela regra de carteira/convênio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BancoBrasilLayout {
+    pub convenio: String,
+    pub nosso_numero_formatado: String,
+    pub agencia: String,
+    pub conta: String,
+    pub carteira: String,
+}
+impl BankLayout for BancoBrasilLayout {
+    fn bank_code(&self) -> &str {
+        "001"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        if !self.convenio.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let nn = self.nosso_numero_formatado.clone();
+        let field = if self.convenio.len() == 6 && nn.len() == 17 {
+            format!(
+                "{}{}21",
+                numeric_field(&self.convenio, 6)?,
+                numeric_field(&nn, 17)?
+            )
+        } else if self.convenio.len() == 7 {
+            format!("000000{nn}")
+        } else {
+            format!(
+                "{}{}{}{}",
+                numeric_field(&nn, nn.len())?,
+                numeric_field(&self.agencia, 4)?,
+                numeric_field(&self.conta, 8)?,
+                numeric_field(&self.carteira, 1)?
+            )
+        };
+
+        if field.len() == 25 && field.bytes().all(|b| b.is_ascii_digit()) {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+
+/// Campo livre do Sicoob (756), para carteiras legadas 1/3 e nova carteira 9.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SicoobLayout {
+    pub carteira: String,
+    pub agencia: String,
+    pub codigo_cedente: String,
+    pub nosso_numero_com_dv: String,
+    pub parcela: u32,
+    pub modalidade: String,
+    pub codigo_transmissao: String,
+}
+impl BankLayout for SicoobLayout {
+    fn bank_code(&self) -> &str {
+        "756"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let carteira = numeric_field(&self.carteira, 1)?;
+        let agency = numeric_field(&self.agencia, 4)?;
+        let field = match self.carteira.as_str() {
+            "1" | "3" => format!(
+                "{}{}{}{:03}",
+                numeric_field(&self.modalidade, 2)?,
+                numeric_field(&self.codigo_cedente, 7)?,
+                numeric_field(&self.nosso_numero_com_dv, 8)?,
+                self.parcela.max(1),
+            ),
+            "9" => {
+                let tx = if self.codigo_transmissao.is_empty() {
+                    &self.codigo_cedente
+                } else {
+                    &self.codigo_transmissao
+                };
+                format!(
+                    "{}{}{}",
+                    numeric_field(tx, 9)?,
+                    numeric_field(&self.nosso_numero_com_dv, 9)?,
+                    numeric_field(&self.modalidade, 2)?
+                )
+            }
+            _ => return Err(BoletoError::InvalidFreeField),
+        };
+        let out = format!("{carteira}{agency}{field}");
+        if out.len() == 25 {
+            Ok(out)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+
+/// Campo livre da Caixa (104); recebe o nosso número já formatado com modalidade e 15 dígitos.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaixaLayout {
+    pub codigo_cedente_com_dv: String,
+    pub nosso_numero_formatado: String,
+}
+impl BankLayout for CaixaLayout {
+    fn bank_code(&self) -> &str {
+        "104"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let cedente = numeric_field(&self.codigo_cedente_com_dv, 7)?;
+        let nn = numeric_field(&self.nosso_numero_formatado, 17)?;
+        let reordered = format!(
+            "{}{}{}{}{}",
+            &nn[2..5],
+            &nn[0..1],
+            &nn[5..8],
+            &nn[1..2],
+            &nn[8..17]
+        );
+        let base = format!("{cedente}{reordered}");
+        let dv = modulo11_caixa(&base)?;
+        Ok(format!("{base}{dv}"))
+    }
+}
+fn modulo11_caixa(digits: &str) -> Result<u8, BoletoError> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(BoletoError::InvalidFreeField);
+    }
+    let sum: u32 = digits
+        .bytes()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| (b - b'0') as u32 * (9 - (i % 8) as u32))
+        .sum();
+    let dv = 11 - sum % 11;
+    Ok(if dv > 9 { 0 } else { dv as u8 })
+}
+
 /// Construtor de registros posicionais com limites de largura e padding determinísticos.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FixedWidthRecord {
@@ -557,6 +691,34 @@ mod tests {
             santander.free_field(&title).unwrap(),
             "9123456712345678901230001"
         );
+        let bb = BancoBrasilLayout {
+            convenio: "123456".into(),
+            nosso_numero_formatado: "12345678901234567".into(),
+            agencia: "1234".into(),
+            conta: "12345678".into(),
+            carteira: "17".into(),
+        };
+        assert_eq!(bb.free_field(&title).unwrap(), "1234561234567890123456721");
+        let sicoob = SicoobLayout {
+            carteira: "1".into(),
+            agencia: "1234".into(),
+            codigo_cedente: "1234567".into(),
+            nosso_numero_com_dv: "12345678".into(),
+            parcela: 2,
+            modalidade: "01".into(),
+            codigo_transmissao: String::new(),
+        };
+        assert_eq!(
+            sicoob.free_field(&title).unwrap(),
+            "1123401123456712345678002"
+        );
+        let caixa = CaixaLayout {
+            codigo_cedente_com_dv: "1234567".into(),
+            nosso_numero_formatado: "14123456789012345".into(),
+        };
+        let field = caixa.free_field(&title).unwrap();
+        assert_eq!(field.len(), 25);
+        assert!(field.bytes().all(|b| b.is_ascii_digit()));
     }
     #[test]
     fn title_validation_checks_payer_and_cep() {
