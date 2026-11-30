@@ -12,11 +12,11 @@ A cobertura implementada até aqui em `crates/acbr-boleto` contém o núcleo com
 - Estruturas comuns de título e pagador com validação básica.
 - Trait BankLayout para campo livre específico da instituição, com adaptadores para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104), Banrisul (041), Sicoob (756), ABC Brasil (246), Asaas (461), BS2 (218) e C6 (336) e Sicredi (748). Para o Sicredi também estão portados o cálculo do DV do nosso número e do campo livre em casos com emissão pelo cedente ou pelo banco. Para o Banco do Brasil também há formatação do nosso número por convênio/carteira e DV módulo 11; a regra especial Banco do Brasil API não foi portada.
 - Escrita de registros por posições com controle de largura, alinhamento, preenchimento, sobreposição e ASCII.
-- Montagem estrutural de arquivos CNAB com registros de cabeçalho, detalhe e trailer em 240 ou 400 posições, validação de ordem/comprimento e finais de linha CRLF. Há agora um gerador básico de remessa CNAB 400 do Banco do Brasil: header, detalhe, registro tipo 5 de multa, e-mail opcional e trailer, incluindo convênio de até 6 dígitos e convênio maior que 6 dígitos. O detalhe também inclui o indicador e a mensagem de avalista quando fornecidos. Também há parser do retorno CNAB 400 do BB para header, títulos tipo 1/7, código bruto do motivo, descrição dos códigos de ocorrência CNAB 400, valores e datas. Para o BB CNAB 240, este corte gera somente os cabeçalhos do arquivo e do lote, com versões de layout mapeadas e indicação de homologação. Para o Sicredi, geração do código de barras usa o campo livre bancário calculado.
+- Montagem estrutural de arquivos CNAB com registros de cabeçalho, detalhe e trailer em 240 ou 400 posições, validação de ordem/comprimento e finais de linha CRLF. Há agora um gerador básico de remessa CNAB 400 do Banco do Brasil: header, detalhe, registro tipo 5 de multa, e-mail opcional e trailer, incluindo convênio de até 6 dígitos e convênio maior que 6 dígitos. O detalhe também inclui o indicador e a mensagem de avalista quando fornecidos. Também há parser do retorno CNAB 400 do BB para header, títulos tipo 1/7, código bruto do motivo, descrição dos códigos de ocorrência CNAB 400, valores e datas. Para o BB CNAB 240, foram adicionados cabeçalhos do arquivo/lote, segmentos P/Q/R, segmento S para e-mail e trailers do lote/arquivo, com numeração sequencial e contagem de registros. Para o Sicredi, geração do código de barras usa o campo livre bancário calculado.
 
 ## Estado de compatibilidade
 
-Os métodos genéricos de fator, DV e montagem da fonte Pascal foram usados como referência. O campo livre de 25 dígitos é deliberadamente fornecido por um BankLayout; os adaptadores são parciais e apenas 12 das 62 units bancárias têm algum código portado. A formatação/DV do nosso número foi implementada só para o recorte comum do Banco do Brasil. Faltam regras específicas das demais carteiras e convênios; o Sicredi ainda não tem CNAB ou retorno portados, os segmentos de título e trailers do CNAB 240 do BB e os layouts CNAB 240/400 das outras instituições, parser de retorno para outros bancos e mapeamentos de motivo de rejeição do BB, integrações REST/SOAP por banco, renderizadores PDF/relatórios e APIs Delphi para componentes/ABI. O gerador BB CNAB 400 cobre apenas um recorte: ocorrência e espécie são fornecidas como códigos, instruções especiais de protesto/baixa e validações/homologação do manual não têm paridade total com a unit Pascal.
+Os métodos genéricos de fator, DV e montagem da fonte Pascal foram usados como referência. O campo livre de 25 dígitos é deliberadamente fornecido por um BankLayout; os adaptadores são parciais e apenas 12 das 62 units bancárias têm algum código portado. A formatação/DV do nosso número foi implementada só para o recorte comum do Banco do Brasil. Faltam regras específicas das demais carteiras e convênios; o Sicredi ainda não tem CNAB ou retorno portados, paridade integral de CNAB 240 do BB (campos e instruções avançadas) e layouts CNAB 240/400 das outras instituições, parser de retorno para outros bancos e mapeamentos de motivo de rejeição do BB, integrações REST/SOAP por banco, renderizadores PDF/relatórios e APIs Delphi para componentes/ABI. O gerador BB CNAB 400 cobre apenas um recorte: ocorrência e espécie são fornecidas como códigos, instruções especiais de protesto/baixa e validações/homologação do manual não têm paridade total com a unit Pascal.
 
 Por esse motivo, a crate não deve ser usada para emitir cobranças de produção como se tivesse paridade bancária. Para integração real, cada banco deve ser portado e validado contra seu manual vigente e casos oficiais antes de homologação. O `FixedWidthRecord` oferece uma base para construir registros, mas não é por si só um layout CNAB homologado.
 
@@ -47,9 +47,27 @@ let linha = boleto.linha_digitavel()?;
 
 BancoBrasilCnab400Retorno::parse recebe o arquivo como texto e devolve dados do cabeçalho e títulos tipo 1/7, preservando o código bruto do motivo e oferecendo descrição para os códigos de ocorrência CNAB 400, além de documentos, datas e valores. Outros registros de detalhe, como os tipos 5, são ignorados. O parser não converte os códigos em mensagens equivalentes aos enums ACBr nem atualiza uma lista mutável de títulos.
 
-## Cabeçalhos CNAB 240 do Banco do Brasil
+## Remessa CNAB 240 do Banco do Brasil
 
-`BancoBrasilCnab240Headers::gerar` cria os registros de header do arquivo e do lote, com versão do arquivo traduzida para a versão de lote correspondente, documento e conta do cedente, convênio, carteira/modalidade e flag de homologação. As versões desconhecidas seguem o fallback usado pela unit ACBr (030/020). A API ainda não gera segmentos P/Q/R/S, trailers nem o arquivo CNAB 240 completo; não use estes dois registros isoladamente para transmitir remessa.
+`BancoBrasilCnab240Remessa::gerar` monta o arquivo com os cabeçalhos, segmentos P/Q/R por título, segmento S quando o pagador tem e-mail e trailers do lote/arquivo. `render` serializa os registros de 240 caracteres com CRLF. A sequência dos detalhes é calculada a partir dos segmentos efetivamente emitidos.
+
+Exemplo, após preparar `cedente` e `titulos` com `BancoBrasilCnab400Cedente` e `BancoBrasilCnab400Titulo`:
+
+```rust
+let remessa = BancoBrasilCnab240Remessa::gerar(
+    &cedente,
+    "17",
+    42,
+    Date::new(2026, 11, 30)?,
+    "070809",
+    87,
+    true,
+    &titulos,
+)?;
+let arquivo_cnab = remessa.render()?;
+```
+
+Este corte é funcional como estrutura de remessa, mas ainda tem campos simplificados herdados do tipo comum: um único lote, código de espécie/ocorrência fornecido pelo chamador, aceite e multa mapeados diretamente, e-mail no segmento S. Não implementa mensagens S, instruções completas de protesto/negativação, descontos 2/3, preferências de emissão/reemissão do boleto nem toda a validação da unit Pascal. O arquivo precisa ser comparado com a saída ACBr e homologado com o banco antes de uso real.
 
 ## Remessa CNAB 400 do Banco do Brasil
 
@@ -71,4 +89,4 @@ Este recorte ainda não traduz automaticamente os enums de ocorrência, instruç
 
 ## Verificação
 
-Testes locais cobrem datas bissextas, fator de vencimento na virada de 2025, módulos de dígito, geração/validação de 44 dígitos, linha digitável, dados obrigatórios, campos livres dos 12 adaptadores, formatação/DV do nosso número BB e Sicredi, registros posicionais/estrutura CNAB, geração/leitura CNAB 400 BB e geração dos cabeçalhos CNAB 240 BB. Ainda não há comparação diferencial com arquivo produzido pela unit Pascal ou homologação com bancos.
+Testes locais cobrem datas bissextas, fator de vencimento na virada de 2025, módulos de dígito, geração/validação de 44 dígitos, linha digitável, dados obrigatórios, campos livres dos 12 adaptadores, formatação/DV do nosso número BB e Sicredi, registros posicionais/estrutura CNAB, geração/leitura CNAB 400 BB e remessa CNAB 240 BB com segmentos P/Q/R, S por e-mail e trailers. Ainda não há comparação diferencial com arquivo produzido pela unit Pascal ou homologação com bancos.
