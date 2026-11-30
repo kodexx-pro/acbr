@@ -152,3 +152,8 @@ Commit `15d4da009d84f3aa417978bd9de06ccfaeded076` do espelho ACBr (snapshot SVN 
 ### `Fontes/ACBrTCP/ACBrConsultaCNPJ/`
 
 Commit `725d2b87b8b0ba135502c5ea9a98e60906b49751` do espelho ACBr (snapshot SVN `r49422`), incluindo `ACBrConsultaCNPJ.pas`, `ACBrConsultaCNPJ.WS.pas` e os provedores BrasilAPI, ReceitaWS, CNPJWS e MinhaReceita. Os cabeçalhos declaram direitos autorais de Daniel Simoes de Almeida e colaboração de Victor H Gonzales, com licença LGPL 2.1 ou posterior.
+
+
+### `Fontes/ACBrTCP/ACBrCEP.pas`
+
+Snapshot de referência do espelho ACBr, commit `6ee2f9617f3c8ac9ed5cfe2775509b8e32f0a47c` (arquivo alterado nesse commit). O cabeçalho da unit declara direitos autorais do Projeto ACBr e licença LGPL 2.1 ou posterior. O port independente está em `crates/acbr-cep`; provedores e serviços externos continuam sujeitos aos seus próprios termos e disponibilidade.

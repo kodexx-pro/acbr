@@ -12,6 +12,7 @@ Port independente e experimental de funcionalidades do Projeto ACBr. A fonte ori
 | `acbr-validador` | Todos os 17 tipos de validação, incluindo inscrição estadual por UF e e-mail; formatação e calculador de dígitos. | `ACBrValidador.pas`, SVN r49422. |
 | `acbr-ibge` | Tabelas de UFs e municípios, busca por código/nome/UF, indicadores de área/população, transporte HTTP injetável e cache texto compatível. | `ACBrIBGE.pas`, SVN snapshot r49422. Consulte a [revisão ACBrIBGE](docs/ACBRIBGE_REVIEW.md). |
 | `acbr-consulta-cnpj` | Consulta CNPJ por BrasilAPI, ReceitaWS, CNPJWS e Minha Receita; validação, mapeamento comum dos dados, autenticação configurável e transporte HTTP injetável. | Units `ACBrConsultaCNPJ*`, commit de referência registrado em `NOTICE.md`. Consulte a [revisão ConsultaCNPJ](docs/ACBRCONSULTACNPJ_REVIEW.md). |
+| `acbr-cep` | 16 provedores de CEP, busca por CEP/logradouro conforme suporte de cada serviço, parsers JSON/XML/SOAP/CSV/pipe e HTTP injetável. | `ACBrCEP.pas`, snapshot registrado em `NOTICE.md`. Consulte a [revisão ACBrCEP](docs/ACBRCEP_REVIEW.md). |
 
 O componente oferece os 17 tipos, formatadores, calculador, opções e resultados detalhados com mensagem, documento, dígito e callback. A comparação cobre a revisão fixada do ACBr; paridade integral em todas as entradas e plataformas ainda não está demonstrada. Consulte a [revisão](docs/ACBRVALIDADOR_REVIEW.md).
 
@@ -26,6 +27,7 @@ acbr-validador = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rus
 acbr-util = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
 acbr-ibge = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
 acbr-consulta-cnpj = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
+acbr-cep = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" }
 ```
 
 ```rust
