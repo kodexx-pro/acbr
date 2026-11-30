@@ -4,6 +4,136 @@
 use crate::conversion::{CodigoJuros, TipoDiasInstrucao};
 use crate::{BoletoError, Date};
 
+/// Datas e quantidade de dias sincronizadas para protesto ou negativação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrazoInstrucao {
+    vencimento: Date,
+    tipo_dias: TipoDiasInstrucao,
+    data: Option<Date>,
+    dias: i32,
+}
+
+impl PrazoInstrucao {
+    pub fn new(vencimento: Date, tipo_dias: TipoDiasInstrucao) -> Self {
+        Self {
+            vencimento,
+            tipo_dias,
+            data: None,
+            dias: 0,
+        }
+    }
+    pub fn vencimento(&self) -> Date {
+        self.vencimento
+    }
+    pub fn tipo_dias(&self) -> TipoDiasInstrucao {
+        self.tipo_dias
+    }
+    pub fn data(&self) -> Option<Date> {
+        self.data
+    }
+    pub fn dias(&self) -> i32 {
+        self.dias
+    }
+
+    pub fn set_vencimento(&mut self, value: Date) -> Result<(), BoletoError> {
+        self.vencimento = value;
+        self.atualizar()
+    }
+
+    pub fn set_tipo_dias(&mut self, value: TipoDiasInstrucao) -> Result<(), BoletoError> {
+        if self.tipo_dias == value {
+            return Ok(());
+        }
+        self.tipo_dias = value;
+        if self.dias > 0 {
+            self.data = None;
+        }
+        self.atualizar()
+    }
+
+    pub fn set_data(&mut self, value: Option<Date>) -> Result<(), BoletoError> {
+        if self.data == value {
+            return Ok(());
+        }
+        self.data = match (value, self.tipo_dias) {
+            (Some(date), TipoDiasInstrucao::Uteis) => Some(next_workday(date)?),
+            (other, _) => other,
+        };
+        self.dias = 0;
+        self.atualizar()
+    }
+
+    pub fn set_dias(&mut self, value: i32) -> Result<(), BoletoError> {
+        if self.dias == value {
+            return Ok(());
+        }
+        self.dias = value;
+        self.data = None;
+        self.atualizar()
+    }
+
+    fn atualizar(&mut self) -> Result<(), BoletoError> {
+        if let Some(date) = self.data {
+            self.dias = match self.tipo_dias {
+                TipoDiasInstrucao::Corridos => date.days_since(self.vencimento).abs() as i32,
+                TipoDiasInstrucao::Uteis => working_days_between(self.vencimento, date)? as i32,
+            };
+        } else if self.dias > 0 {
+            self.data = Some(match self.tipo_dias {
+                TipoDiasInstrucao::Corridos => self.vencimento.add_days(i64::from(self.dias))?,
+                TipoDiasInstrucao::Uteis => add_working_days(self.vencimento, self.dias)?,
+            });
+        }
+        Ok(())
+    }
+}
+
+fn weekday(date: Date) -> i64 {
+    // 1970-01-01 foi quinta-feira; domingo=0 e sábado=6.
+    (date.days_since(Date {
+        year: 1970,
+        month: 1,
+        day: 1,
+    }) + 4)
+        .rem_euclid(7)
+}
+fn is_workday(date: Date) -> bool {
+    !matches!(weekday(date), 0 | 6)
+}
+fn next_workday(mut date: Date) -> Result<Date, BoletoError> {
+    while !is_workday(date) {
+        date = date.add_days(1)?;
+    }
+    Ok(date)
+}
+fn working_days_between(start: Date, end: Date) -> Result<i64, BoletoError> {
+    let delta = end.days_since(start);
+    if delta == 0 {
+        return Ok(0);
+    }
+    let direction = delta.signum();
+    let mut current = start;
+    let mut count = 0;
+    for _ in 0..delta.abs() {
+        current = current.add_days(direction)?;
+        if is_workday(current) {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+fn add_working_days(start: Date, days: i32) -> Result<Date, BoletoError> {
+    let mut current = start;
+    let mut remaining = days;
+    while remaining > 0 {
+        current = current.add_days(1)?;
+        if is_workday(current) {
+            remaining -= 1;
+        }
+    }
+    Ok(current)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TipoDesconto {
     NaoConcederDesconto,
@@ -310,6 +440,28 @@ mod tests {
             data_protesto: Some(Date::new(2026, 12, 3).unwrap()),
             dias_protesto: 0,
         }
+    }
+
+    #[test]
+    fn protest_and_negative_deadlines_keep_date_and_day_count_in_sync() {
+        let due = Date::new(2026, 11, 27).unwrap(); // sexta-feira
+        let mut deadline = PrazoInstrucao::new(due, TipoDiasInstrucao::Uteis);
+        deadline.set_dias(1).unwrap();
+        assert_eq!(deadline.data(), Some(Date::new(2026, 11, 30).unwrap()));
+        assert_eq!(deadline.dias(), 1);
+
+        deadline
+            .set_data(Some(Date::new(2026, 12, 2).unwrap()))
+            .unwrap();
+        assert_eq!(deadline.dias(), 3);
+        deadline
+            .set_vencimento(Date::new(2026, 11, 26).unwrap())
+            .unwrap();
+        assert_eq!(deadline.dias(), 4);
+
+        deadline.set_tipo_dias(TipoDiasInstrucao::Corridos).unwrap();
+        assert_eq!(deadline.data(), Some(Date::new(2026, 11, 30).unwrap()));
+        assert_eq!(deadline.dias(), 4);
     }
 
     #[test]
