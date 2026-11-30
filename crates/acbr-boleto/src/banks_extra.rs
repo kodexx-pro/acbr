@@ -228,6 +228,55 @@ impl BankLayout for UnicredRsLayout {
     }
 }
 
+/// Recorte do Unicred SC que herda as regras Unicred RS e altera o campo livre/especie.
+/// A unit Pascal declara código bancário 237 para esta variação.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnicredScLayout {
+    pub agencia: String,
+    /// Carteira completa usada pelo ACBr; o campo livre leva os caracteres 2 e 3.
+    pub carteira: String,
+    pub nosso_numero: String,
+    pub conta: String,
+}
+impl UnicredScLayout {
+    pub fn especie_documento(especie: &str) -> String {
+        match especie.trim() {
+            "DM" => "01",
+            "NP" => "02",
+            "NS" => "03",
+            "CS" => "04",
+            "REC" => "05",
+            "LC" => "10",
+            "ND" => "11",
+            "DS" => "12",
+            "OU" => "99",
+            other => other,
+        }
+        .to_owned()
+    }
+}
+impl BankLayout for UnicredScLayout {
+    fn bank_code(&self) -> &str {
+        "237"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let wallet: String = self.carteira.chars().skip(1).take(2).collect();
+        let account = digits(&self.conta);
+        let account = if account.len() > 7 {
+            &account[account.len() - 7..]
+        } else {
+            &account
+        };
+        check_free_field(format!(
+            "{}{}{}{}0",
+            exact_field(&self.agencia, 4)?,
+            exact_field(&wallet, 2)?,
+            exact_field(&self.nosso_numero, 11)?,
+            exact_field(account, 7)?
+        ))
+    }
+}
+
 /// Layout Cora (403). A unit usa os oito primeiros dígitos do CPF/CNPJ do cedente,
 /// número nosso com 10 posições e carteira com 2 posições no campo livre.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,6 +461,23 @@ mod tests {
             instrucoes: vec![],
             pagador: Pagador::default(),
         }
+    }
+
+    #[test]
+    fn unicred_sc_uses_bradesco_code_and_overrides_species_mapping() {
+        let t = title();
+        let layout = UnicredScLayout {
+            agencia: "1234".into(),
+            carteira: "123".into(),
+            nosso_numero: "12345678901".into(),
+            conta: "12345678".into(),
+        };
+        assert_eq!(layout.bank_code(), "237");
+        assert_eq!(layout.free_field(&t).unwrap(), "1234231234567890123456780");
+        assert_eq!(UnicredScLayout::especie_documento("DM"), "01");
+        assert_eq!(UnicredScLayout::especie_documento(" ou "), "ou");
+        assert_eq!(UnicredScLayout::especie_documento("XX"), "XX");
+        assert_eq!(UnicredScLayout::especie_documento(""), "");
     }
 
     #[test]
