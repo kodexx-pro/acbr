@@ -13,7 +13,7 @@ Port independente e experimental de funcionalidades do Projeto ACBr. A fonte ori
 | `acbr-ibge` | Tabelas de UFs e municípios, busca por código/nome/UF, indicadores de área/população, transporte HTTP injetável e cache texto compatível. | `ACBrIBGE.pas`, SVN snapshot r49422. Consulte a [revisão ACBrIBGE](docs/ACBRIBGE_REVIEW.md). |
 | `acbr-consulta-cnpj` | Consulta CNPJ por BrasilAPI, ReceitaWS, CNPJWS e Minha Receita; validação, mapeamento comum dos dados, autenticação configurável e transporte HTTP injetável. | Units `ACBrConsultaCNPJ*`, commit de referência registrado em `NOTICE.md`. Consulte a [revisão ConsultaCNPJ](docs/ACBRCONSULTACNPJ_REVIEW.md). |
 | `acbr-cep` | 16 provedores de CEP, busca por CEP/logradouro conforme suporte de cada serviço, parsers JSON/XML/SOAP/CSV/pipe e HTTP injetável. | `ACBrCEP.pas`, snapshot registrado em `NOTICE.md`. Consulte a [revisão ACBrCEP](docs/ACBRCEP_REVIEW.md). |
-| `acbr-boleto` | Núcleo FEBRABAN, campos livres de 20 bancos, cálculo Sicredi do nosso número/código de barras, remessa/retorno CNAB 400 básico e remessa e retorno CNAB 240 BB (P/Q/R, S por e-mail, trailers, T/U). | Port incompleto: faltam paridade integral CNAB 240 do BB, layouts e paridade das 62 units, retornos de outros bancos, web services e renderizadores; veja `docs/ACBRBOLETO_REVIEW.md`. |
+| `acbr-boleto` | Emissão em memória integrada (cedente + título + layout bancário → código de barras e linha digitável), núcleo FEBRABAN, campos livres de 20 bancos e recortes CNAB 240/400 do BB. | Port incompleto: regras completas das 62 units, CNAB integral, retornos dos demais bancos, web services e impressão ainda pendentes; veja `docs/ACBRBOLETO_REVIEW.md`. |
 
 O componente oferece os 17 tipos, formatadores, calculador, opções e resultados detalhados com mensagem, documento, dígito e callback. A comparação cobre a revisão fixada do ACBr; paridade integral em todas as entradas e plataformas ainda não está demonstrada. Consulte a [revisão](docs/ACBRVALIDADOR_REVIEW.md).
 
@@ -60,6 +60,25 @@ use acbr_dfe::{gerar_chave_acesso, validar_chave};
 let chave = gerar_chave_acesso(35, "2611", "11222333000181", 55, 1, 1, 1, 12345678, None).unwrap();
 assert!(validar_chave(&chave));
 ```
+
+Para a emissão integrada de boleto, configure um `Cedente`, um `Titulo` e o adaptador do banco. O emissor retorna os dados originais e as duas representações para pagamento:
+
+```rust
+use acbr_boleto::{Cedente, EmissorBoleto, ItauLayout};
+
+let emissor = EmissorBoleto::new(cedente, ItauLayout {
+    carteira: "109".into(),
+    nosso_numero: "12345678".into(),
+    nosso_numero_dv: "0".into(),
+    agencia: "1234".into(),
+    conta: "12345".into(),
+    conta_dv: "6".into(),
+});
+let boleto = emissor.emitir(&titulo)?;
+println!("{}", boleto.linha_digitavel);
+```
+
+Este fluxo cobre emissão em memória; layouts bancários, CNAB, web services e impressão ainda não têm paridade completa. Confira a [revisão ACBrBoleto](docs/ACBRBOLETO_REVIEW.md) antes de usar cada banco.
 
 As funções retornam `Result<(), ValidationError>`. A struct `Validador` permite selecionar tipo, documento, complemento, caracteres ignorados, ajuste de tamanho e vazio permitido; `validar_com_evento` recebe um callback Rust com a categoria de erro. Os valores de erro são categorias próprias de Rust, não as mensagens do ACBr. O recorte usa as opções padrão do componente: remove `.`, `/` e `-`, converte letras ASCII para maiúsculas, não completa o tamanho nem permite valor vazio. Não generalize essa API para todas as configurações possíveis do ACBr. Para CNS, a implementação rejeita explicitamente caracteres não ASCII para evitar falhas em limites UTF-8; a equivalência com a referência nesses casos não foi estabelecida.
 

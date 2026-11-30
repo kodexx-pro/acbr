@@ -20,7 +20,9 @@ Os métodos genéricos de fator, DV e montagem da fonte Pascal foram usados como
 
 Por esse motivo, a crate não deve ser usada para emitir cobranças de produção como se tivesse paridade bancária. Para integração real, cada banco deve ser portado e validado contra seu manual vigente e casos oficiais antes de homologação. O `FixedWidthRecord` oferece uma base para construir registros, mas não é por si só um layout CNAB homologado.
 
-## Uso do núcleo
+## Emissão integrada do núcleo comum
+
+A API `EmissorBoleto<L>` conecta os dados do cedente e do título ao adaptador de um banco. `emitir` valida os dados comuns, calcula o código de barras pelo campo livre do layout, confere o DV e monta a linha digitável. `emitir_lote` mantém a ordem e retorna erro sem expor uma lista incompleta. Os layouts específicos ainda exigem os dados de carteira/conta conforme cada banco.
 
 ```toml
 [dependencies]
@@ -28,20 +30,56 @@ acbr-boleto = { git = "https://github.com/kodexx-pro/acbr.git", branch = "rust" 
 ```
 
 ```rust
-use acbr_boleto::{Boleto, Date};
+use acbr_boleto::{Cedente, Date, EmissorBoleto, ItauLayout, Pagador, Titulo};
 
-let boleto = Boleto {
-    bank_code: "001".into(),
-    currency_code: '9',
-    due_date: Date::new(2025, 2, 22)?,
-    amount: 123.45,
-    // Exemplo sintético para demonstrar o formato; campo livre real depende do banco.
-    free_field: "1234567890123456789012345".into(),
+let emissor = EmissorBoleto::new(
+    Cedente {
+        nome: "Empresa Exemplo".into(),
+        documento: "12.345.678/0001-90".into(),
+        endereco: "Rua A, 10".into(),
+        bairro: "Centro".into(),
+        cidade: "Chapecó".into(),
+        uf: "SC".into(),
+        cep: "89801-000".into(),
+    },
+    ItauLayout {
+        carteira: "109".into(),
+        nosso_numero: "12345678".into(),
+        nosso_numero_dv: "0".into(),
+        agencia: "1234".into(),
+        conta: "12345".into(),
+        conta_dv: "6".into(),
+    },
+);
+let titulo = Titulo {
+    nosso_numero: "12345678".into(),
+    numero_documento: "FAT-42".into(),
+    especie: "DM".into(),
+    aceite: false,
+    data_documento: Some(Date::new(2026, 11, 30)?),
+    data_processamento: Some(Date::new(2026, 11, 30)?),
+    vencimento: Date::new(2026, 12, 30)?,
+    valor: 123.45,
+    carteira: "109".into(),
+    instrucoes: vec!["Não receber após o vencimento".into()],
+    pagador: Pagador {
+        nome: "Cliente Exemplo".into(),
+        documento: "12345678901".into(),
+        endereco: "Rua B, 20".into(),
+        bairro: "Centro".into(),
+        cidade: "Chapecó".into(),
+        uf: "SC".into(),
+        cep: "89801000".into(),
+        email: "cliente@example.test".into(),
+    },
 };
-let barcode = boleto.barcode()?;
-let linha = boleto.linha_digitavel()?;
+let emitido = emissor.emitir(&titulo)?;
+assert_eq!(emitido.codigo_barras.len(), 44);
+assert_eq!(emitido.linha_digitavel.len(), 54);
 # Ok::<(), acbr_boleto::BoletoError>(())
 ```
+
+A validação atual de CPF/CNPJ confere o comprimento numérico, não os dígitos verificadores. Para criar diretamente uma representação FEBRABAN de baixo nível, `Boleto` continua disponível, mas o chamador fornece o campo livre manualmente.
 
 ## Retorno CNAB 400 do Banco do Brasil
 

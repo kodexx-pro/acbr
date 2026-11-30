@@ -13,6 +13,7 @@ pub use cnab240_bb::{BancoBrasilCnab240Headers, BancoBrasilCnab240Remessa};
 pub use cnab240_return_bb::{
     BancoBrasilCnab240CabecalhoRetorno, BancoBrasilCnab240Retorno, BancoBrasilCnab240TituloRetorno,
 };
+mod emission;
 mod sicredi;
 pub use banks_extra::{
     AlfaLayout, BtgPactualLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout,
@@ -24,6 +25,7 @@ pub use cnab400_bb::{
 pub use cnab400_return_bb::{
     BancoBrasilCnab400CabecalhoRetorno, BancoBrasilCnab400Retorno, BancoBrasilCnab400TituloRetorno,
 };
+pub use emission::{BoletoEmitido, Cedente, EmissorBoleto};
 pub use sicredi::SicrediLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +95,8 @@ pub enum BoletoError {
     InvalidBarcode,
     InvalidDigitLine,
     InvalidPayer,
+    InvalidCedente,
+    InvalidDocument,
     InvalidState,
     InvalidPostalCode,
     InvalidRecordField,
