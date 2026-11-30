@@ -84,7 +84,7 @@ Os estados medem o port das declarações específicas de cada unit, não a pari
 |---|---|---|
 | Núcleo FEBRABAN | Estruturas comuns, fator de vencimento/DVs, código de barras, linha digitável, validação e conversões auxiliares. | Nem todos os helpers e exceções das 62 units foram portados. |
 | Trait e fábrica | BankLayout, Cnab400TitleRecords e registro/fábrica das 62 units; 10 layouts são instanciáveis. | As outras 52 units seguem parciais ou sem regras específicas; constar no catálogo não implica suporte de produção. |
-| CNAB 400 — remessa | Arquivos completos com header, detalhes e trailer para Caixa, Santander, Sicoob e Sicredi. BB tem remessa 400; Itaú tem detalhe Tipo 1 e complemento Tipo 2; Bradesco e Unicred RS/SC têm detalhes e complementos específicos. | Header/trailer e arquivo completo ainda não existem para todos; faltam variações de carteira, instruções e campos derivados do título. |
+| CNAB 400 — remessa | Arquivos completos com header, detalhes, trailer e CRLF para Itaú, Bradesco, Caixa, Santander, Sicoob e Sicredi. BB tem estruturas de remessa 400; Unicred RS/SC têm detalhes e complementos específicos. | Header/trailer e arquivo completo ainda não existem para todos; faltam variações de carteira, instruções e campos derivados do título. Bradesco com chave NF-e usa registro estendido de 444 colunas, fora do montador CNAB400 de 400 colunas. |
 | CNAB 400 — retorno | Cnab400ReturnParser trata Sicoob, Sicredi, Itaú, Bradesco, Banco do Brasil, Caixa e Santander; valida largura/código bancário e extrai identificadores, ocorrência, datas e valores em centavos. | Tabelas completas de motivos por versão/carteira, registros complementares e homologação com arquivos reais ainda faltam. |
 | CNAB 240 | Há estruturas de remessa e retorno para BB. | Sem paridade completa para todos os cenários do BB e sem cobertura ampla dos demais bancos. |
 | APIs bancárias | Há estruturas de configuração/OAuth parciais no projeto. | Clientes REST/SOAP, OAuth/certificados e fluxos de boleto/PIX não estão completos por banco. |
@@ -92,4 +92,4 @@ Os estados medem o port das declarações específicas de cada unit, não a pari
 
 ## Verificação
 
-Validação desta entrega: cargo test -p acbr-boleto — 94 testes aprovados; cargo fmt --all -- --check e git diff --check aprovados. Os testes não substituem comparação diferencial com Pascal nem homologação bancária.
+Validação desta entrega: cargo test -p acbr-boleto — 97 testes aprovados; cargo fmt --all -- --check e git diff --check aprovados. Os testes não substituem comparação diferencial com Pascal nem homologação bancária.

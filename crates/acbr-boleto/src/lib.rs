@@ -11,6 +11,7 @@ mod cnab240_return_bb;
 mod cnab400_bb;
 mod cnab400_bradesco;
 mod cnab400_caixa_santander;
+mod cnab400_itau_bradesco_remittance;
 mod cnab400_return;
 mod cnab400_trait;
 pub use cnab400_bradesco::{BradescoCnab400Avalista, BradescoCnab400Titulo};
@@ -19,6 +20,9 @@ pub use cnab400_caixa_santander::{
     SantanderCnab400Remittance, SantanderCnab400Titulo, SicoobCnab400Header,
     SicoobCnab400Remittance, SicoobCnab400Titulo, SicrediCnab400Header, SicrediCnab400Remittance,
     SicrediCnab400Titulo,
+};
+pub use cnab400_itau_bradesco_remittance::{
+    BradescoCnab400Header, BradescoCnab400Remittance, ItauCnab400Header, ItauCnab400Remittance,
 };
 pub use cnab400_return::{
     Cnab400ReturnBank, Cnab400ReturnFile, Cnab400ReturnParser, Cnab400ReturnedTitle,

@@ -18,8 +18,8 @@ A categoria portado no escopo declarado não afirma paridade completa da unit, d
 | Banco | Remessa entregue | Retorno entregue | Limites conhecidos |
 |---|---|---|---|
 | Banco do Brasil | Estruturas de remessa CNAB 400 disponíveis. | Parser específico de retorno CNAB 400; o parser comum também trata registros tipo 1 e 7. | Regras variam com convênio/carteira; validações, ocorrências e instruções não têm paridade total. |
-| Bradesco | Detalhe CNAB 400 e variantes específicas implementadas. | Parser comum com layout herdado do leitor genérico Pascal. | Arquivo completo/header/trailer para todas as variantes não está entregue. |
-| Itaú | Detalhe Tipo 1 e complemento Tipo 2 de multa. | Parser comum conforme ACBrBancoItau. | Header/trailer e arquivo completo, variações de carteira e instruções adicionais pendem. |
+| Bradesco | Arquivo completo CNAB 400 com header genérico herdado, detalhes e trailer; detalhes podem incluir Tipo 2 de instruções e Tipo 7 avalista conforme dados do título. | Parser comum com layout herdado do leitor genérico Pascal. | Arquivos estendidos de chave NF-e (444 colunas), variantes e regras de carteira adicionais precisam de validação/escopo próprio. |
+| Itaú | Arquivo completo CNAB 400 com header bancário, detalhes Tipo 1/Tipo 2 de multa e trailer. | Parser comum conforme ACBrBancoItau. | Variações de carteira e instruções adicionais pendem. |
 | Caixa | Arquivo completo: header, detalhes, complemento Tipo 2 e trailer. | Parser comum conforme ACBrBancoCaixa; detalhes Tipo 1 e 7. | Tipo 3 de e-mail e carteira sem registro pendem. |
 | Santander | Arquivo completo: header, detalhes, complemento Tipo 2 e trailer. | Parser comum conforme ACBrBancoSantander; códigos 033/353. | PIX Tipo 8 e variações adicionais de retorno pendem. |
 | Sicoob | Arquivo completo: header, detalhes e trailer. | Parser comum. | Complementos e cobertura integral das regras da unit pendem. |
@@ -37,9 +37,11 @@ Cnab400ReturnParser valida registros ASCII com 400 colunas, código bancário do
 
 ## Validação
 
-- cargo test -p acbr-boleto: 94 testes aprovados.
+- cargo test -p acbr-boleto: 97 testes aprovados após incluir montadores de remessa Itaú/Bradesco.
 - cargo fmt --all -- --check: aprovado.
 - git diff --check: aprovado.
 - Os testes verificam regras e posições selecionadas; não foram validados com arquivos bancários reais em ambiente de homologação.
+
+As remessas completas Itaú e Bradesco usam `Cnab400TitleRecords` para obter os registros dos títulos, aplicam numeração sequencial após o header e fecham com trailer tipo 9, totalizando header, detalhes e trailer. Os arquivos são serializados com CRLF e cada registro do perfil CNAB 400 deve ter exatamente 400 caracteres; o detalhe Bradesco estendido com chave NF-e (444 caracteres) não é aceito por esses montadores.
 
 A lista de cada unit e o status de compatibilidade estão em ACBRBOLETO_MATRIX.md.
