@@ -6,7 +6,7 @@ Port independente e experimental de funcionalidades do Projeto ACBr. A fonte ori
 
 | Crate | Recorte implementado | Referência |
 | --- | --- | --- |
-| `acbr-dfe` | Chaves de acesso, validações fiscais, protocolos/recibos, extração de campos, hashes CSRT, XML e consulta por tabela IBGE carregada pelo consumidor. | `ACBrDFeUtil.pas`, SVN r49417; dependências utilitárias r49422. Consulte a [revisão DFe](docs/ACBRDFE_REVIEW.md). |
+| `acbr-dfe` | Chaves de acesso, validações fiscais e NF-e 4.00 modelo 55: XML ordenado, cobrança, informações adicionais e assinatura XMLDSig RSA-SHA1 com chave RSA PEM/certificado X.509 DER. | `ACBrDFeUtil.pas`, SVN r49417; leiaute NF-e em expansão. Assinatura A1 `.pfx/.p12`, XSD e WebServices SEFAZ ainda pendentes. Consulte o [roadmap DFe](docs/ACBRDFE_ROADMAP.md) e a [revisão DFe](docs/ACBRDFE_REVIEW.md). |
 | `acbr-util` | Strings/codepages, funções base e compatibilidade, datas e fusos, XML/HTML, operações portáveis de arquivos e compressão ZLib, tabela Siscomex URF. APIs Delphi de listas usam `Vec`; APIs que dependem de hardware, GUI e frameworks Delphi estão mapeadas como incompatíveis ou pendentes. | Units `ACBrUtil.*.pas`, SVN snapshot r49422. |
 | `acbr-math` | Port das APIs de `ACBrUtil.Math`: arredondamento, comparação, bits, binário, BCD, endian, hexadecimal e escapes binários; inclui módulo 11. | `ACBrUtil.Math.pas` e `TACBrCalcDigito`, SVN r49422. |
 | `acbr-validador` | Todos os 17 tipos de validação, incluindo inscrição estadual por UF e e-mail; formatação e calculador de dígitos. | `ACBrValidador.pas`, SVN r49422. |

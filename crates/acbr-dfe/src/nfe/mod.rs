@@ -1,5 +1,4 @@
-//! Tipos e serialização inicial da NF-e modelo 55, leiaute 4.00.
-//! A assinatura XMLDSig e a comunicação com a SEFAZ pertencem às próximas fases.
+//! Tipos e serialização da NF-e modelo 55, leiaute 4.00.
 
 use alloc::{
     format,
@@ -10,6 +9,11 @@ use core::fmt::Write as _;
 
 use crate::util::{gerar_chave_acesso, validar_chave};
 
+#[cfg(feature = "std")]
+mod signature;
+#[cfg(feature = "std")]
+pub use signature::canonicalize_xml;
+
 pub const NFE_NAMESPACE: &str = "http://www.portalfiscal.inf.br/nfe";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +22,11 @@ pub enum NfeError {
     InvalidAccessKey,
     EmptyItems,
     InvalidItemSequence,
+    InvalidPrivateKey,
+    InvalidCertificate,
+    CertificateKeyMismatch,
+    XmlCanonicalization,
+    SignatureFailure,
 }
 
 impl core::fmt::Display for NfeError {
@@ -27,6 +36,13 @@ impl core::fmt::Display for NfeError {
             Self::InvalidAccessKey => f.write_str("chave de acesso NF-e inválida"),
             Self::EmptyItems => f.write_str("NF-e precisa conter ao menos um item"),
             Self::InvalidItemSequence => f.write_str("sequência de itens NF-e inválida"),
+            Self::InvalidPrivateKey => f.write_str("chave privada RSA inválida"),
+            Self::InvalidCertificate => f.write_str("certificado X.509 inválido"),
+            Self::CertificateKeyMismatch => {
+                f.write_str("chave privada não corresponde ao certificado")
+            }
+            Self::XmlCanonicalization => f.write_str("falha na canonicalização XML C14N"),
+            Self::SignatureFailure => f.write_str("falha ao assinar o XML NF-e"),
         }
     }
 }
@@ -323,6 +339,34 @@ pub struct NfePayment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeInvoiceBilling {
+    pub numero_fatura: String,
+    pub valor_original: Decimal,
+    pub valor_desconto: Decimal,
+    pub valor_liquido: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeInstallment {
+    pub numero: String,
+    /// Data de vencimento no formato `AAAA-MM-DD`.
+    pub vencimento: String,
+    pub valor: Decimal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeBilling {
+    pub fatura: Option<NfeInvoiceBilling>,
+    pub duplicatas: Vec<NfeInstallment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeAdditionalInfo {
+    pub contribuinte: Option<String>,
+    pub fisco: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Nfe {
     pub ide: NfeIde,
     pub emitente: NfeEmitter,
@@ -331,6 +375,8 @@ pub struct Nfe {
     pub total: NfeIcmsTotal,
     pub transporte: NfeTransport,
     pub pagamento: NfePayment,
+    pub cobranca: Option<NfeBilling>,
+    pub informacoes_adicionais: Option<NfeAdditionalInfo>,
 }
 
 /// Alias explícito para o conteúdo serializado dentro de `<infNFe>`.
@@ -720,7 +766,36 @@ impl Nfe {
             tag(&mut xml, "pesoB", volume.peso_bruto.format(3)?);
             xml.push_str("</vol>");
         }
-        xml.push_str("</transp><pag>");
+        xml.push_str("</transp>");
+        if let Some(billing) = &self.cobranca {
+            xml.push_str("<cobr>");
+            if let Some(invoice) = &billing.fatura {
+                xml.push_str("<fat>");
+                tag(&mut xml, "nFat", &invoice.numero_fatura);
+                tag(&mut xml, "vOrig", invoice.valor_original.format(2)?);
+                tag(&mut xml, "vDesc", invoice.valor_desconto.format(2)?);
+                tag(&mut xml, "vLiq", invoice.valor_liquido.format(2)?);
+                xml.push_str("</fat>");
+            }
+            let mut previous_number: Option<&str> = None;
+            for installment in &billing.duplicatas {
+                if installment.numero.is_empty()
+                    || installment.numero.len() > 60
+                    || !valid_iso_date(&installment.vencimento)
+                    || previous_number.is_some_and(|last| last >= installment.numero.as_str())
+                {
+                    return Err(NfeError::InvalidField("cobr.dup"));
+                }
+                previous_number = Some(&installment.numero);
+                xml.push_str("<dup>");
+                tag(&mut xml, "nDup", &installment.numero);
+                tag(&mut xml, "dVenc", &installment.vencimento);
+                tag(&mut xml, "vDup", installment.valor.format(2)?);
+                xml.push_str("</dup>");
+            }
+            xml.push_str("</cobr>");
+        }
+        xml.push_str("<pag>");
         for payment in &self.pagamento.detalhes {
             if payment.meio_pagamento.len() != 2
                 || !payment.meio_pagamento.bytes().all(|b| b.is_ascii_digit())
@@ -738,9 +813,59 @@ impl Nfe {
             tag(&mut xml, "vPag", payment.valor.format(2)?);
             xml.push_str("</detPag>");
         }
-        xml.push_str("</pag></infNFe></NFe>");
+        xml.push_str("</pag>");
+        if let Some(additional) = &self.informacoes_adicionais {
+            if additional.contribuinte.is_some() || additional.fisco.is_some() {
+                xml.push_str("<infAdic>");
+                optional_tag(&mut xml, "infAdFisco", &additional.fisco);
+                optional_tag(&mut xml, "infCpl", &additional.contribuinte);
+                xml.push_str("</infAdic>");
+            }
+        }
+        xml.push_str("</infNFe></NFe>");
         Ok(xml)
     }
+
+    /// Assina a NF-e com RSA-SHA1 conforme o perfil XMLDSig usado pelo leiaute NF-e.
+    /// `private_key_pem` aceita chave RSA PKCS#8/PKCS#1 sem senha; `certificate_der`
+    /// deve conter o certificado X.509 DER correspondente à chave privada.
+    #[cfg(feature = "std")]
+    pub fn to_xml_signed(
+        &self,
+        private_key_pem: &str,
+        certificate_der: &[u8],
+    ) -> Result<String, NfeError> {
+        signature::sign_nfe(self, private_key_pem, certificate_der)
+    }
+}
+
+fn valid_iso_date(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        value[0..4].parse::<u16>(),
+        value[5..7].parse::<u8>(),
+        value[8..10].parse::<u8>(),
+    ) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
 }
 
 #[cfg(test)]
@@ -870,6 +995,8 @@ mod tests {
                     valor: amount,
                 }],
             },
+            cobranca: None,
+            informacoes_adicionais: None,
         }
     }
 
@@ -903,6 +1030,51 @@ mod tests {
     }
 
     #[test]
+    fn serializes_billing_installments_and_additional_information_in_layout_order() {
+        let mut invoice = valid_invoice();
+        invoice.cobranca = Some(NfeBilling {
+            fatura: Some(NfeInvoiceBilling {
+                numero_fatura: "FAT-2026-01".into(),
+                valor_original: Decimal::new(1250, 2),
+                valor_desconto: Decimal::new(50, 2),
+                valor_liquido: Decimal::new(1200, 2),
+            }),
+            duplicatas: vec![NfeInstallment {
+                numero: "001".into(),
+                vencimento: "2026-12-30".into(),
+                valor: Decimal::new(1200, 2),
+            }],
+        });
+        invoice.informacoes_adicionais = Some(NfeAdditionalInfo {
+            contribuinte: Some("Pedido 123".into()),
+            fisco: Some("Fiscalização estadual".into()),
+        });
+        let xml = invoice.to_xml().unwrap();
+        assert!(xml.contains("<fat><nFat>FAT-2026-01</nFat><vOrig>12.50</vOrig><vDesc>0.50</vDesc><vLiq>12.00</vLiq></fat>"));
+        assert!(
+            xml.contains("<dup><nDup>001</nDup><dVenc>2026-12-30</dVenc><vDup>12.00</vDup></dup>")
+        );
+        assert!(xml
+            .contains("<infAdFisco>Fiscalização estadual</infAdFisco><infCpl>Pedido 123</infCpl>"));
+        assert!(xml.find("</transp><cobr>").unwrap() < xml.find("</cobr><pag>").unwrap());
+        assert!(xml.find("</pag><infAdic>").unwrap() < xml.find("</infAdic>").unwrap());
+    }
+
+    #[test]
+    fn rejects_invalid_installment_dates_and_order() {
+        let mut invoice = valid_invoice();
+        invoice.cobranca = Some(NfeBilling {
+            fatura: None,
+            duplicatas: vec![NfeInstallment {
+                numero: "1".into(),
+                vencimento: "2026-02-30".into(),
+                valor: Decimal::new(100, 2),
+            }],
+        });
+        assert_eq!(invoice.to_xml(), Err(NfeError::InvalidField("cobr.dup")));
+    }
+
+    #[test]
     fn access_key_is_44_digits_and_matches_inf_nfe_id_and_dv() {
         let invoice = valid_invoice();
         let key = invoice.access_key().unwrap();
@@ -922,5 +1094,66 @@ mod tests {
         let mut invoice = valid_invoice();
         invoice.ide.c_nf = "123".into();
         assert_eq!(invoice.access_key(), Err(NfeError::InvalidField("cNF")));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn creates_and_verifies_enveloped_rsa_sha1_signature_with_matching_x509() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        use rsa::{
+            pkcs1v15::{Signature, VerifyingKey},
+            pkcs8::DecodePublicKey,
+            signature::Verifier,
+            PublicKey,
+        };
+        use sha1::Digest as _;
+        use sha1_sign::Sha1;
+        use x509_cert::der::{Decode, Encode};
+
+        let private_key = include_str!("testdata/test-private-key.pem");
+        let certificate_der = include_bytes!("testdata/test-certificate.der");
+        let xml = valid_invoice()
+            .to_xml_signed(private_key, certificate_der)
+            .unwrap();
+        assert!(xml.contains("</infNFe><Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"));
+        assert!(xml.ends_with("</Signature></NFe>"));
+
+        let signed_info_start = xml.find("<SignedInfo ").unwrap();
+        let signed_info_end = xml.find("</SignedInfo>").unwrap() + "</SignedInfo>".len();
+        let signed_info = &xml[signed_info_start..signed_info_end];
+        let signed_info_c14n = canonicalize_xml(signed_info).unwrap();
+        let signature_start = xml.find("<SignatureValue>").unwrap() + "<SignatureValue>".len();
+        let signature_end = xml.find("</SignatureValue>").unwrap();
+        let signature_bytes = STANDARD
+            .decode(&xml[signature_start..signature_end])
+            .unwrap();
+        let signature = Signature::try_from(signature_bytes.as_slice()).unwrap();
+
+        let certificate = x509_cert::Certificate::from_der(certificate_der).unwrap();
+        let spki = certificate
+            .tbs_certificate
+            .subject_public_key_info
+            .to_der()
+            .unwrap();
+        let public_key = PublicKey::from_public_key_der(&spki).unwrap();
+        VerifyingKey::<Sha1>::new(public_key)
+            .verify(&signed_info_c14n, &signature)
+            .unwrap();
+        let certificate_value = STANDARD.encode(certificate_der);
+        assert!(xml.contains(&format!(
+            "<X509Certificate>{certificate_value}</X509Certificate>"
+        )));
+        let inf_start = xml.find("<infNFe ").unwrap();
+        let inf_end = xml.find("</infNFe>").unwrap() + "</infNFe>".len();
+        let key = valid_invoice().access_key().unwrap();
+        let inf_fragment = xml[inf_start..inf_end].replacen(
+            "<infNFe ",
+            &format!("<infNFe xmlns=\"{NFE_NAMESPACE}\" "),
+            1,
+        );
+        let inf_c14n = canonicalize_xml(&inf_fragment).unwrap();
+        let digest = STANDARD.encode(sha1::Sha1::digest(inf_c14n));
+        assert!(xml.contains(&format!("<Reference URI=\"#NFe{key}\">")));
+        assert!(xml.contains(&format!("<DigestValue>{digest}</DigestValue>")));
     }
 }

@@ -6,10 +6,13 @@ extern crate alloc;
 pub mod util;
 pub use util::*;
 pub mod nfe;
+#[cfg(feature = "std")]
+pub use nfe::canonicalize_xml;
 pub use nfe::{
-    Address, CofinsTax, Decimal, EmissionDateTime, IcmsTax, InfNFe, Nfe, NfeCarrier, NfeEmitter,
-    NfeError, NfeIcmsTotal, NfeIde, NfeItem, NfePayment, NfePaymentDetail, NfeProduct,
-    NfeRecipient, NfeTax, NfeTransport, NfeVolume, PisTax, NFE_NAMESPACE,
+    Address, CofinsTax, Decimal, EmissionDateTime, IcmsTax, InfNFe, Nfe, NfeAdditionalInfo,
+    NfeBilling, NfeCarrier, NfeEmitter, NfeError, NfeIcmsTotal, NfeIde, NfeInstallment,
+    NfeInvoiceBilling, NfeItem, NfePayment, NfePaymentDetail, NfeProduct, NfeRecipient, NfeTax,
+    NfeTransport, NfeVolume, PisTax, NFE_NAMESPACE,
 };
 
 /// Reproduz `ValidarCodigoUF` de `ACBrDFeUtil.pas` na revisão registrada.

@@ -7,7 +7,13 @@ description = "Port incremental e rastreável de utilidades ACBr para documentos
 
 [features]
 default = ["std"]
-std = ["acbr-util/std"]
+std = [
+    "acbr-util/std",
+    "dep:rsa",
+    "dep:sha1-sign",
+    "dep:ua-cryptography-xml-c14n",
+    "dep:x509-cert",
+]
 
 [dependencies]
 acbr-util = { path = "../acbr-util" }
@@ -15,3 +21,7 @@ acbr-math = { path = "../acbr-math" }
 acbr-validador = { path = "../acbr-validador" }
 sha1 = { version = "0.10", default-features = false }
 base64 = "0.22"
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15", "sha1", "getrandom"], optional = true }
+sha1-sign = { package = "sha1", version = "0.11", features = ["oid"], optional = true }
+ua-cryptography-xml-c14n = { version = "0.1.6", optional = true }
+x509-cert = { version = "0.2", optional = true }
