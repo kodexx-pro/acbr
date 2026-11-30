@@ -4,6 +4,11 @@
 
 use std::fmt;
 
+mod cnab400_bb;
+pub use cnab400_bb::{
+    BancoBrasilCnab400Cedente, BancoBrasilCnab400Remessa, BancoBrasilCnab400Titulo,
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Date {
     pub year: i32,

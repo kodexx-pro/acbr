@@ -2,7 +2,7 @@
 
 ## Referência e cobertura deste corte
 
-Fonte `Fontes/ACBrBoleto/ACBrBoleto.pas`, snapshot do espelho no commit `5501b101a917c819a4d57bd32a30fbe805590d7e` (SVN `trunk2`). O componente completo inclui 62 units de bancos, layouts CNAB 240/400, registro/consulta por web services, retornos bancários e renderizadores dependentes de frameworks gráficos.
+Fonte comum `Fontes/ACBrBoleto/ACBrBoleto.pas`, snapshot do espelho no commit `5501b101a917c819a4d57bd32a30fbe805590d7e`; regras BB CNAB 400 conferidas em `Fontes/ACBrBoleto/ACBrBancoBrasil.pas`, commit `de08b44cb752a83a4b1b103662e36e12b0d7b61f` (SVN `trunk2`).
 
 A cobertura implementada até aqui em `crates/acbr-boleto` contém o núcleo comum e adaptadores parciais por banco:
 
@@ -12,11 +12,11 @@ A cobertura implementada até aqui em `crates/acbr-boleto` contém o núcleo com
 - Estruturas comuns de título e pagador com validação básica.
 - Trait BankLayout para campo livre específico da instituição, com adaptadores para Banco do Brasil (001), Itaú (341), Bradesco (237), Santander (033), Caixa (104), Banrisul (041), Sicoob (756), ABC Brasil (246), Asaas (461), BS2 (218) e C6 (336). Para o Banco do Brasil também há formatação do nosso número por convênio/carteira e DV módulo 11; a regra especial Banco do Brasil API não foi portada.
 - Escrita de registros por posições com controle de largura, alinhamento, preenchimento, sobreposição e ASCII.
-- Montagem estrutural de arquivos CNAB com registros de cabeçalho, detalhe e trailer em 240 ou 400 posições, validação de ordem/comprimento e finais de linha CRLF. Esse contêiner não gera os registros bancários.
+- Montagem estrutural de arquivos CNAB com registros de cabeçalho, detalhe e trailer em 240 ou 400 posições, validação de ordem/comprimento e finais de linha CRLF. Há agora um gerador básico de remessa CNAB 400 do Banco do Brasil: header, detalhe, registro tipo 5 de multa, e-mail opcional e trailer, incluindo convênio de até 6 dígitos e convênio maior que 6 dígitos. O detalhe também inclui o indicador e a mensagem de avalista quando fornecidos.
 
 ## Estado de compatibilidade
 
-Os métodos genéricos de fator, DV e montagem da fonte Pascal foram usados como referência. O campo livre de 25 dígitos é deliberadamente fornecido por um BankLayout; os adaptadores são parciais e apenas 11 das 62 units bancárias têm algum código portado. A formatação/DV do nosso número foi implementada só para o recorte comum do Banco do Brasil. Faltam regras específicas das demais carteiras e convênios, geração de registros bancários reais para CNAB 240/400, leitura de retornos, integrações REST/SOAP por banco, renderizadores PDF/relatórios e APIs Delphi para componentes/ABI.
+Os métodos genéricos de fator, DV e montagem da fonte Pascal foram usados como referência. O campo livre de 25 dígitos é deliberadamente fornecido por um BankLayout; os adaptadores são parciais e apenas 11 das 62 units bancárias têm algum código portado. A formatação/DV do nosso número foi implementada só para o recorte comum do Banco do Brasil. Faltam regras específicas das demais carteiras e convênios, CNAB 240 do BB e CNAB 240/400 das outras instituições, leitura de retornos, integrações REST/SOAP por banco, renderizadores PDF/relatórios e APIs Delphi para componentes/ABI. O gerador BB CNAB 400 cobre apenas um recorte: ocorrência e espécie são fornecidas como códigos, instruções especiais de protesto/baixa e validações/homologação do manual não têm paridade total com a unit Pascal.
 
 Por esse motivo, a crate não deve ser usada para emitir cobranças de produção como se tivesse paridade bancária. Para integração real, cada banco deve ser portado e validado contra seu manual vigente e casos oficiais antes de homologação. O `FixedWidthRecord` oferece uma base para construir registros, mas não é por si só um layout CNAB homologado.
 
@@ -43,6 +43,24 @@ let linha = boleto.linha_digitavel()?;
 # Ok::<(), acbr_boleto::BoletoError>(())
 ```
 
+## Remessa CNAB 400 do Banco do Brasil
+
+A API BancoBrasilCnab400Remessa::gerar recebe o cadastro do cedente, a data/identificador da remessa e títulos já preparados com os códigos CNAB de ocorrência e espécie. Ela cria header, um detalhe tipo 1 ou 7 por título, o registro tipo 5 padrão de multa para ocorrência 01, registros de e-mail quando informado e trailer. render serializa os registros em ASCII com CRLF. Os structs e todos os campos obrigatórios estão definidos em src/cnab400_bb.rs.
+
+Exemplo do trecho de geração, após construir cedente e titulos:
+
+```rust
+let remessa = BancoBrasilCnab400Remessa::gerar(
+    &cedente,
+    Date::new(2026, 11, 30)?,
+    42,
+    &titulos,
+)?;
+let arquivo_cnab = remessa.render()?;
+```
+
+Este recorte ainda não traduz automaticamente os enums de ocorrência, instruções de protesto/baixa, registros de negativação nem toda a validação da unit Pascal. O arquivo precisa ser comparado com a saída ACBr e homologado com o banco antes de uso real.
+
 ## Verificação
 
-Testes locais cobrem datas bissextas, fator de vencimento na virada de 2025, módulos de dígito, geração/validação de 44 dígitos, linha digitável, dados obrigatórios, campos livres dos 11 adaptadores, formatação/DV do nosso número BB e registros posicionais/estrutura CNAB. Ainda não há comparação diferencial de arquivos CNAB ou homologação com bancos. A cobertura não é completa nem deve ser tratada como integração bancária pronta para produção.
+Testes locais cobrem datas bissextas, fator de vencimento na virada de 2025, módulos de dígito, geração/validação de 44 dígitos, linha digitável, dados obrigatórios, campos livres dos 11 adaptadores, formatação/DV do nosso número BB, registros posicionais/estrutura CNAB e geração CNAB 400 BB nos convênios curto e longo, com registro de multa/e-mail. Ainda não há comparação diferencial com arquivo produzido pela unit Pascal ou homologação com bancos.
