@@ -589,33 +589,116 @@ fn digitos_asbace(value: &str) -> Result<String, BoletoError> {
     Ok(format!("{first}{second}"))
 }
 
-/// Campo livre do Asaas (461): prefixo fixo, Nosso Número com largura configurável e carteira.
+/// Erros dos métodos da unit `ACBrBancoAsaas.pas`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AsaasLayout {
-    pub nosso_numero: String,
-    pub tamanho_nosso_numero: usize,
-    pub carteira: String,
+pub enum AsaasError {
+    MetodoNaoImplementado(&'static str),
 }
-impl BankLayout for AsaasLayout {
-    fn bank_code(&self) -> &str {
-        "461"
-    }
-    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
-        if self.tamanho_nosso_numero > 20 {
-            return Err(BoletoError::InvalidFreeField);
+impl fmt::Display for AsaasError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MetodoNaoImplementado(method) => write!(
+                f,
+                "ESSE METODO TACBrBancoAsaas {method} NÃO ESTÁ IMPLEMENTADO NESSA CLASSE"
+            ),
         }
-        let nn = numeric_field(&self.nosso_numero, self.tamanho_nosso_numero)?;
+    }
+}
+impl std::error::Error for AsaasError {}
+
+/// Port da unit Asaas (461), incluindo os métodos de CNAB/retorno que a fonte
+/// declara sem implementação.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AsaasLayout;
+impl AsaasLayout {
+    pub const NOME: &'static str = "ASAAS";
+    pub const CODIGO_BANCO: &'static str = "461";
+    pub const DIGITO_BANCO: u8 = 8;
+    pub const TAMANHO_MAXIMO_NOSSO_NUMERO: usize = 9;
+    pub const TAMANHO_CONTA: usize = 7;
+    pub const TAMANHO_CARTEIRA: usize = 2;
+
+    pub const fn nome(&self) -> &'static str {
+        Self::NOME
+    }
+    pub const fn digito_banco(&self) -> u8 {
+        Self::DIGITO_BANCO
+    }
+    pub const fn tamanho_maximo_nosso_numero(&self) -> usize {
+        Self::TAMANHO_MAXIMO_NOSSO_NUMERO
+    }
+    pub const fn tamanho_conta(&self) -> usize {
+        Self::TAMANHO_CONTA
+    }
+    pub const fn tamanho_carteira(&self) -> usize {
+        Self::TAMANHO_CARTEIRA
+    }
+
+    /// `MontarCampoCodigoCedente`: Agência + ` / ` + conta sem zeros à esquerda + DV.
+    pub fn montar_campo_codigo_cedente(
+        &self,
+        agencia: &str,
+        conta: &str,
+        conta_digito: &str,
+    ) -> String {
+        let sem_zeros = conta.trim_start_matches('0');
+        let conta_formatada = if sem_zeros.is_empty() && !conta.is_empty() {
+            &conta[conta.len() - 1..]
+        } else {
+            sem_zeros
+        };
+        format!("{} / {}-{}", agencia, conta_formatada, conta_digito)
+    }
+
+    /// `MontarCampoNossoNumero` devolve o número sem transformação.
+    pub fn montar_campo_nosso_numero(&self, title: &Titulo) -> String {
+        title.nosso_numero.clone()
+    }
+
+    /// Campo livre Asaas: prefixo 111, 11 posições reservadas, NN com 9 e carteira.
+    pub fn campo_livre(&self, title: &Titulo) -> Result<String, BoletoError> {
+        let nn = numeric_field(&title.nosso_numero, Self::TAMANHO_MAXIMO_NOSSO_NUMERO)?;
         let field = format!(
             "111{}{}{}",
-            "0".repeat(20 - self.tamanho_nosso_numero),
+            "0".repeat(20 - Self::TAMANHO_MAXIMO_NOSSO_NUMERO),
             nn,
-            numeric_field(&self.carteira, 2)?
+            title.carteira,
         );
-        if field.len() == 25 {
+        if field.len() == 25 && field.bytes().all(|b| b.is_ascii_digit()) {
             Ok(field)
         } else {
             Err(BoletoError::InvalidFreeField)
         }
+    }
+
+    pub fn gerar_registro_header_240(&self, _numero_remessa: i32) -> Result<String, AsaasError> {
+        Err(AsaasError::MetodoNaoImplementado("Remessa CNAB240"))
+    }
+    pub fn gerar_registro_header_400(
+        &self,
+        _numero_remessa: i32,
+        _remessa: &mut Vec<String>,
+    ) -> Result<(), AsaasError> {
+        Err(AsaasError::MetodoNaoImplementado("Remessa CNAB400"))
+    }
+    pub fn ler_retorno_240(&self, _retorno: &[String]) -> Result<(), AsaasError> {
+        Err(AsaasError::MetodoNaoImplementado("Retorno CNAB240"))
+    }
+    pub fn ler_retorno_400(&self, _retorno: &[String]) -> Result<(), AsaasError> {
+        Err(AsaasError::MetodoNaoImplementado("Retorno CNAB400"))
+    }
+
+    /// O método Delphi removeu a validação de DV da agência; não há ação a executar.
+    pub const fn eh_obrigatorio_agencia_dv(&self) -> bool {
+        false
+    }
+}
+impl BankLayout for AsaasLayout {
+    fn bank_code(&self) -> &str {
+        Self::CODIGO_BANCO
+    }
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+        self.campo_livre(title)
     }
 }
 /// Campo livre do BS2 (218), com número já formatado e DV, conforme a unit ACBr do banco.
@@ -1172,14 +1255,13 @@ mod tests {
             nosso_numero: "1234567890".into(),
         };
         assert_eq!(abc.free_field(&title).unwrap().len(), 25);
-        let asaas = AsaasLayout {
-            nosso_numero: "12345678901".into(),
-            tamanho_nosso_numero: 11,
-            carteira: "01".into(),
-        };
+        let asaas = AsaasLayout;
+        let mut asaas_title = title.clone();
+        asaas_title.nosso_numero = "123456789".into();
+        asaas_title.carteira = "01".into();
         assert_eq!(
-            asaas.free_field(&title).unwrap(),
-            "1110000000001234567890101"
+            asaas.free_field(&asaas_title).unwrap(),
+            "1110000000000012345678901"
         );
         let bs2 = Bs2Layout {
             codigo_cedente: "1234567890".into(),
@@ -1244,5 +1326,80 @@ mod tests {
             },
         };
         assert_eq!(title.validar(), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod asaas_unit_tests {
+    use super::*;
+
+    fn title() -> Titulo {
+        Titulo {
+            nosso_numero: "123456789".into(),
+            numero_documento: "DOC-1".into(),
+            especie: "DM".into(),
+            aceite: false,
+            data_documento: None,
+            data_processamento: None,
+            vencimento: Date::new(2026, 12, 1).unwrap(),
+            valor: 123.45,
+            carteira: "01".into(),
+            instrucoes: vec![],
+            pagador: Pagador {
+                nome: "Pagador".into(),
+                documento: "12345678901".into(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn all_asaas_unit_methods_and_constructor_metadata_are_ported() {
+        let layout = AsaasLayout;
+        let title = title();
+        assert_eq!(layout.nome(), "ASAAS");
+        assert_eq!(layout.bank_code(), "461");
+        assert_eq!(layout.digito_banco(), 8);
+        assert_eq!(layout.tamanho_maximo_nosso_numero(), 9);
+        assert_eq!(layout.tamanho_conta(), 7);
+        assert_eq!(layout.tamanho_carteira(), 2);
+        assert!(!layout.eh_obrigatorio_agencia_dv());
+        assert_eq!(layout.montar_campo_nosso_numero(&title), "123456789");
+        assert_eq!(
+            layout.montar_campo_codigo_cedente("0001", "000123", "4"),
+            "0001 / 123-4"
+        );
+        assert_eq!(
+            layout.montar_campo_codigo_cedente("0001", "0000", "0"),
+            "0001 / 0-0"
+        );
+        assert_eq!(
+            layout.campo_livre(&title).unwrap(),
+            "1110000000000012345678901"
+        );
+        assert_eq!(layout.barcode(&title).unwrap().len(), 44);
+
+        let cases = [
+            (
+                layout.gerar_registro_header_240(1).unwrap_err(),
+                "Remessa CNAB240",
+            ),
+            (
+                layout
+                    .gerar_registro_header_400(1, &mut Vec::new())
+                    .unwrap_err(),
+                "Remessa CNAB400",
+            ),
+            (layout.ler_retorno_240(&[]).unwrap_err(), "Retorno CNAB240"),
+            (layout.ler_retorno_400(&[]).unwrap_err(), "Retorno CNAB400"),
+        ];
+        for (error, operation) in cases {
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "ESSE METODO TACBrBancoAsaas {operation} NÃO ESTÁ IMPLEMENTADO NESSA CLASSE"
+                )
+            );
+        }
     }
 }
