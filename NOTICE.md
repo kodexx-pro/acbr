@@ -142,3 +142,8 @@ O port Rust também contém adaptações de rotinas das units `ACBrUtil.Base.pas
 - Espelho versionado: https://github.com/kodexx-pro/acbr/tree/upstream/trunk2
 - Revisão/snapshot de referência: `r49422`
 - Os ports são independentes, não oficiais e não reproduzem a ABI Delphi.
+
+
+### `Fontes/ACBrTCP/ACBrIBGE.pas`
+
+Commit `15d4da009d84f3aa417978bd9de06ccfaeded076` do espelho ACBr (snapshot SVN `r49422`). O cabeçalho declara direitos autorais reservados © 2022 Daniel Simoes de Almeida e licença LGPL 2.1 ou posterior. O port Rust está em `crates/acbr-ibge` e não reproduz componentes/ABI Delphi.

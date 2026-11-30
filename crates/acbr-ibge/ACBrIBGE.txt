@@ -1,0 +1,3 @@
+42|SC|Santa Catarina|S|Sul|0|0
+4200051|Abdon Batista|42|SC|0|0
+4204202|Chapecó|42|SC|0|0
