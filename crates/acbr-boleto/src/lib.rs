@@ -5,9 +5,13 @@
 use std::fmt;
 
 mod cnab240_bb;
+mod cnab240_return_bb;
 mod cnab400_bb;
 mod cnab400_return_bb;
 pub use cnab240_bb::{BancoBrasilCnab240Headers, BancoBrasilCnab240Remessa};
+pub use cnab240_return_bb::{
+    BancoBrasilCnab240CabecalhoRetorno, BancoBrasilCnab240Retorno, BancoBrasilCnab240TituloRetorno,
+};
 mod sicredi;
 pub use cnab400_bb::{
     BancoBrasilCnab400Cedente, BancoBrasilCnab400Remessa, BancoBrasilCnab400Titulo,
