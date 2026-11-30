@@ -410,6 +410,172 @@ impl BankLayout for CoraLayout {
     }
 }
 
+/// Banco Pine Bradesco: substitui a identificação do correspondente, a carteira,
+/// leitura de retorno, DV e campos do boleto na classe TACBrBancoPine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PineBradescoLayout {
+    pub agencia: String,
+    pub agencia_digito: String,
+    pub conta: String,
+    pub conta_digito: String,
+    /// `true` quando o cedente emite o título; falso quando o banco emite.
+    pub emissao_pelo_cliente: bool,
+}
+impl PineBradescoLayout {
+    pub const NOME: &'static str = "Bradesco";
+    pub const CODIGO_BANCO: &'static str = "237";
+    pub const DIGITO_BANCO: u8 = 2;
+    pub const TAMANHO_MAXIMO_NOSSO_NUMERO: usize = 11;
+    pub const TAMANHO_AGENCIA: usize = 4;
+    pub const TAMANHO_CONTA: usize = 6;
+    pub const TAMANHO_CARTEIRA: usize = 2;
+    pub const NUMERO_CORRESPONDENTE: u16 = 643;
+
+    pub fn calcular_carteira(&self) -> &'static str {
+        if self.emissao_pelo_cliente {
+            "4"
+        } else {
+            "7"
+        }
+    }
+
+    /// Equivale ao método herdado e sobrescrito: bloco fixo de 11 zeros,
+    /// Nosso Número + DV em 13 posições (quando emissão é do cliente) e 3 espaços.
+    pub fn calcular_nosso_numero(
+        &self,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<String, BoletoError> {
+        let dv = if self.emissao_pelo_cliente {
+            self.calcular_digito_verificador(carteira, nosso_numero)?
+        } else {
+            '0'
+        };
+        let body = if self.emissao_pelo_cliente {
+            format!("{nosso_numero}{dv}")
+        } else {
+            String::new()
+        };
+        Ok(format!("{}{:0>13}   ", "0".repeat(11), body))
+    }
+
+    /// O DV usa `ModuloFinal`: resto 1 vira P; nos demais casos retorna DigitoFinal.
+    pub fn calcular_digito_verificador(
+        &self,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<char, BoletoError> {
+        let value = format!("{carteira}{nosso_numero}");
+        if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let sum: u32 = value
+            .bytes()
+            .rev()
+            .enumerate()
+            .map(|(i, b)| u32::from(b - b'0') * (2 + (i as u32 % 6)))
+            .sum();
+        let remainder = sum % 11;
+        if remainder == 1 {
+            Ok('P')
+        } else {
+            let digit = if remainder < 2 { 0 } else { 11 - remainder };
+            Ok(char::from(b'0' + digit as u8))
+        }
+    }
+
+    pub fn montar_campo_nosso_numero(
+        &self,
+        carteira: &str,
+        nosso_numero: &str,
+    ) -> Result<String, BoletoError> {
+        Ok(format!(
+            "{carteira}/{nosso_numero}-{}",
+            self.calcular_digito_verificador(carteira, nosso_numero)?
+        ))
+    }
+
+    pub fn montar_campo_codigo_cedente(&self) -> String {
+        format!(
+            "{}-{}/{}-{}",
+            self.agencia, self.agencia_digito, self.conta, self.conta_digito
+        )
+    }
+
+    /// Pine lê o número nas colunas 63–72 e, para o Bradesco, também o
+    /// correspondente nas colunas 95–105.
+    pub fn ler_nosso_numero(&self, linha: &str) -> (String, String) {
+        (
+            copy_pascal_bytes(linha, 62, 10),
+            copy_pascal_bytes(linha, 94, Self::TAMANHO_MAXIMO_NOSSO_NUMERO),
+        )
+    }
+
+    fn campo_livre(&self, title: &Titulo) -> Result<String, BoletoError> {
+        let agencia: String = self.agencia.chars().filter(char::is_ascii_digit).collect();
+        let conta: String = self.conta.chars().filter(char::is_ascii_digit).collect();
+        let conta_suffix = if conta.len() > 7 {
+            &conta[conta.len() - 7..]
+        } else {
+            &conta
+        };
+        let field = format!(
+            "{}{}{}{}0",
+            numeric_field(&agencia, Self::TAMANHO_AGENCIA)?,
+            title.carteira,
+            title.nosso_numero,
+            numeric_field(conta_suffix, 7)?
+        );
+        if field.len() == 25 && field.bytes().all(|b| b.is_ascii_digit()) {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+
+    pub fn montar_codigo_barras(&self, title: &Titulo) -> Result<String, BoletoError> {
+        if !title.valor.is_finite() || title.valor < 0.0 || title.valor > 99_999_999.99 {
+            return Err(BoletoError::InvalidAmount);
+        }
+        let free = self.campo_livre(title)?;
+        let cents = round_ties_even_positive(title.valor * 100.0) as u64;
+        let first = format!(
+            "{}9{}{:010}{}",
+            Self::CODIGO_BANCO,
+            fator_vencimento(title.vencimento),
+            cents,
+            free
+        );
+        let dv = super::modulo11_barcode(&first)?;
+        Ok(format!(
+            "{}{}{}",
+            &first[..4],
+            char::from(b'0' + dv),
+            &first[4..]
+        ))
+    }
+}
+impl BankLayout for PineBradescoLayout {
+    fn bank_code(&self) -> &str {
+        Self::CODIGO_BANCO
+    }
+    fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
+        self.campo_livre(title)
+    }
+    fn barcode(&self, title: &Titulo) -> Result<String, BoletoError> {
+        self.montar_codigo_barras(title)
+    }
+}
+
+fn copy_pascal_bytes(value: &str, start: usize, length: usize) -> String {
+    let bytes = value.as_bytes();
+    if start >= bytes.len() {
+        return String::new();
+    }
+    let end = start.saturating_add(length).min(bytes.len());
+    String::from_utf8_lossy(&bytes[start..end]).into_owned()
+}
+
 /// Banco UY3 (457), cuja unit Delphi herda o layout, CNAB e regras do Bradesco.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uy3Layout {
@@ -1168,6 +1334,103 @@ mod pense_bank_tests {
         assert_eq!(
             layout("1234", "").tamanho_maximo_nosso_numero("", "1"),
             Err(PenseBankError::MissingWallet)
+        );
+    }
+}
+
+#[cfg(test)]
+mod pine_bradesco_tests {
+    use super::*;
+    use crate::{Date, Pagador};
+
+    fn layout(client_emits: bool) -> PineBradescoLayout {
+        PineBradescoLayout {
+            agencia: "1234".into(),
+            agencia_digito: "5".into(),
+            conta: "123456".into(),
+            conta_digito: "7".into(),
+            emissao_pelo_cliente: client_emits,
+        }
+    }
+    fn title(carteira: &str, nosso_numero: &str) -> Titulo {
+        Titulo {
+            nosso_numero: nosso_numero.into(),
+            numero_documento: "DOC-1".into(),
+            especie: "DM".into(),
+            aceite: false,
+            data_documento: None,
+            data_processamento: None,
+            vencimento: Date::new(2026, 12, 1).unwrap(),
+            valor: 123.45,
+            carteira: carteira.into(),
+            instrucoes: vec![],
+            pagador: Pagador {
+                nome: "Pagador".into(),
+                documento: "12345678901".into(),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn pine_bradesco_constructor_and_fields_match_source_unit() {
+        let bank = layout(true);
+        assert_eq!(PineBradescoLayout::NOME, "Bradesco");
+        assert_eq!(bank.bank_code(), "237");
+        assert_eq!(PineBradescoLayout::DIGITO_BANCO, 2);
+        assert_eq!(PineBradescoLayout::TAMANHO_MAXIMO_NOSSO_NUMERO, 11);
+        assert_eq!(PineBradescoLayout::TAMANHO_AGENCIA, 4);
+        assert_eq!(PineBradescoLayout::TAMANHO_CONTA, 6);
+        assert_eq!(PineBradescoLayout::TAMANHO_CARTEIRA, 2);
+        assert_eq!(PineBradescoLayout::NUMERO_CORRESPONDENTE, 643);
+        assert_eq!(bank.calcular_carteira(), "4");
+        assert_eq!(layout(false).calcular_carteira(), "7");
+        assert_eq!(bank.montar_campo_codigo_cedente(), "1234-5/123456-7");
+        let formatted = bank
+            .calcular_nosso_numero(bank.calcular_carteira(), "12345678901")
+            .unwrap();
+        assert_eq!(formatted.len(), 27);
+        assert!(formatted.starts_with("00000000000"));
+        assert!(formatted.ends_with("   "));
+    }
+
+    #[test]
+    fn pine_bradesco_dv_fields_barcode_and_correspondent_return_match_source() {
+        let bank = layout(true);
+        let title = title("04", "12345678901");
+        assert_eq!(
+            bank.montar_campo_nosso_numero("04", "12345678901").unwrap(),
+            format!(
+                "04/12345678901-{}",
+                bank.calcular_digito_verificador("04", "12345678901")
+                    .unwrap()
+            )
+        );
+        let barcode = bank.montar_codigo_barras(&title).unwrap();
+        assert_eq!(barcode.len(), 44);
+        assert!(crate::validar_codigo_barras(&barcode).unwrap());
+        assert_eq!(bank.free_field(&title).unwrap().len(), 25);
+
+        let mut line = vec![b' '; 110];
+        line[62..72].copy_from_slice(b"0123456789");
+        line[94..105].copy_from_slice(b"98765432101");
+        let line = String::from_utf8(line).unwrap();
+        assert_eq!(
+            bank.ler_nosso_numero(&line),
+            ("0123456789".into(), "98765432101".into())
+        );
+    }
+
+    #[test]
+    fn pine_bradesco_dv_returns_p_when_modulo_remainder_is_one() {
+        let bank = layout(true);
+        let nosso_numero = (0..10000)
+            .map(|i| format!("{i}"))
+            .find(|nn| bank.calcular_digito_verificador("04", nn) == Ok('P'))
+            .unwrap();
+        assert_eq!(
+            bank.calcular_digito_verificador("04", &nosso_numero),
+            Ok('P')
         );
     }
 }

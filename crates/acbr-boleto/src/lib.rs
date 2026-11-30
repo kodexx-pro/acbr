@@ -22,8 +22,8 @@ pub use webservice::{BoletoWebServiceUrl, ConfiguracaoAmbienteWebService, WebSer
 mod sicredi;
 pub use banks_extra::{
     AlfaLayout, BtgPactualLayout, CoraError, CoraLayout, CredisanLayout, FibraLayout,
-    IndustrialBrasilLayout, PefisaLayout, PenseBankError, PenseBankLayout, QiTechLayout,
-    UnicredRsLayout, UnicredScLayout, Uy3Layout, VortxLayout,
+    IndustrialBrasilLayout, PefisaLayout, PenseBankError, PenseBankLayout, PineBradescoLayout,
+    QiTechLayout, UnicredRsLayout, UnicredScLayout, Uy3Layout, VortxLayout,
 };
 pub use cnab400_bb::{
     BancoBrasilCnab400Cedente, BancoBrasilCnab400Remessa, BancoBrasilCnab400Titulo,
