@@ -19,6 +19,20 @@ fn exact_field(value: &str, width: usize) -> Result<String, BoletoError> {
     numeric_field(value.trim(), width)
 }
 
+fn round_ties_even_positive(value: f64) -> f64 {
+    let lower = value.floor();
+    let fraction = value - lower;
+    if (fraction - 0.5).abs() < 1e-9 {
+        if (lower as u64) % 2 == 0 {
+            lower
+        } else {
+            lower + 1.0
+        }
+    } else {
+        value.round()
+    }
+}
+
 /// Campo livre Banco Alfa (025).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AlfaLayout {
@@ -277,26 +291,100 @@ impl BankLayout for UnicredScLayout {
     }
 }
 
-/// Layout Cora (403). A unit usa os oito primeiros dígitos do CPF/CNPJ do cedente,
-/// número nosso com 10 posições e carteira com 2 posições no campo livre.
+/// Erros declarados pela unit TACBrBancoCora.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoraError {
+    MetodoNaoImplementado(&'static str),
+}
+impl std::fmt::Display for CoraError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MetodoNaoImplementado(method) => write!(
+                f,
+                "ESSE METODO TACBrBancoCora {method} NÃO ESTÁ IMPLEMENTADO NESSA CLASSE"
+            ),
+        }
+    }
+}
+impl std::error::Error for CoraError {}
+
+/// Port completo da unit `ACBrBancoCora.pas`, incluindo os métodos que a fonte
+/// original declara explicitamente como não implementados.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoraLayout {
     pub documento_cedente: String,
     pub agencia: String,
 }
 impl CoraLayout {
+    pub const fn nome(&self) -> &'static str {
+        "CORA"
+    }
+    pub const fn numero_banco(&self) -> u16 {
+        403
+    }
+    pub const fn digito_banco(&self) -> u8 {
+        9
+    }
+    pub const fn tamanho_maximo_nosso_numero(&self) -> usize {
+        10
+    }
+    pub const fn tamanho_carteira(&self) -> usize {
+        2
+    }
+
     /// Equivalente a `MontarCampoCodigoCedente` da unit Pascal.
     pub fn campo_codigo_cedente(&self) -> &str {
         &self.agencia
     }
 
-    /// Prefixo documental de 8 posições seguido do nosso número como informado no título.
-    pub fn campo_nosso_numero(&self, title: &Titulo) -> Result<String, BoletoError> {
-        let doc = digits(&self.documento_cedente);
-        if doc.len() < 8 || !title.nosso_numero.bytes().all(|b| b.is_ascii_digit()) {
+    /// `OnlyCPFCNPJAlphaNum` seguido por `Copy(..., 1, 8)` e pelo nosso número.
+    pub fn campo_nosso_numero(&self, title: &Titulo) -> String {
+        let doc: String = self
+            .documento_cedente
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        format!(
+            "{}{}",
+            doc.chars().take(8).collect::<String>(),
+            title.nosso_numero
+        )
+    }
+
+    /// Campo livre usado pelo código de barras: cinco zeros, campo do nosso número e carteira.
+    pub fn campo_livre(&self, title: &Titulo) -> Result<String, BoletoError> {
+        let campo_nosso_numero = self.campo_nosso_numero(title);
+        if campo_nosso_numero.len() != 18 || !campo_nosso_numero.bytes().all(|b| b.is_ascii_digit())
+        {
             return Err(BoletoError::InvalidFreeField);
         }
-        Ok(format!("{}{}", &doc[..8], title.nosso_numero))
+        check_free_field(format!(
+            "00000{}{}{}",
+            &campo_nosso_numero[..8],
+            numeric_field(&title.nosso_numero, 10)?,
+            numeric_field(&title.carteira, 2)?,
+        ))
+    }
+
+    /// Remessa 240 não existe na unit original; retorna o erro Delphi equivalente.
+    pub fn gerar_registro_header_240(&self, _numero_remessa: i32) -> Result<String, CoraError> {
+        Err(CoraError::MetodoNaoImplementado("Remessa 240"))
+    }
+    /// Remessa 400 não existe na unit original; retorna o erro Delphi equivalente.
+    pub fn gerar_registro_header_400(
+        &self,
+        _numero_remessa: i32,
+        _remessa: &mut Vec<String>,
+    ) -> Result<(), CoraError> {
+        Err(CoraError::MetodoNaoImplementado("Remessa 400"))
+    }
+    /// Leitura de retorno 240 não existe na unit original.
+    pub fn ler_retorno_240(&self, _retorno: &[String]) -> Result<(), CoraError> {
+        Err(CoraError::MetodoNaoImplementado("Retorno 240"))
+    }
+    /// Leitura de retorno 400 não existe na unit original.
+    pub fn ler_retorno_400(&self, _retorno: &[String]) -> Result<(), CoraError> {
+        Err(CoraError::MetodoNaoImplementado("Retorno 400"))
     }
 }
 impl BankLayout for CoraLayout {
@@ -304,18 +392,21 @@ impl BankLayout for CoraLayout {
         "403"
     }
     fn free_field(&self, title: &Titulo) -> Result<String, BoletoError> {
-        let nosso_numero = numeric_field(&title.nosso_numero, 10)?;
-        let carteira = numeric_field(&title.carteira, 2)?;
-        let campo_nosso_numero = self.campo_nosso_numero(title)?;
-        if campo_nosso_numero.len() != 18 {
-            return Err(BoletoError::InvalidFreeField);
+        self.campo_livre(title)
+    }
+    fn barcode(&self, title: &Titulo) -> Result<String, BoletoError> {
+        if !title.valor.is_finite() || title.valor < 0.0 || title.valor > 99_999_999.99 {
+            return Err(BoletoError::InvalidAmount);
         }
-        check_free_field(format!(
-            "00000{}{}{}",
-            &campo_nosso_numero[..8],
-            nosso_numero,
-            carteira
-        ))
+        let centavos = round_ties_even_positive(title.valor * 100.0);
+        crate::Boleto {
+            bank_code: "403".into(),
+            currency_code: '9',
+            due_date: title.vencimento,
+            amount: centavos / 100.0,
+            free_field: self.campo_livre(title)?,
+        }
+        .barcode()
     }
 }
 
@@ -526,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_cora_barcode_field_and_common_fields() {
+    fn ports_cora_unit_methods_and_declared_unsupported_operations() {
         let mut t = title();
         t.nosso_numero = "1234567890".into();
         t.carteira = "17".into();
@@ -534,14 +625,62 @@ mod tests {
             documento_cedente: "12.345.678/0001-90".into(),
             agencia: "0001".into(),
         };
+        assert_eq!(layout.nome(), "CORA");
         assert_eq!(layout.bank_code(), "403");
+        assert_eq!(layout.numero_banco(), 403);
+        assert_eq!(layout.digito_banco(), 9);
+        assert_eq!(layout.tamanho_maximo_nosso_numero(), 10);
+        assert_eq!(layout.tamanho_carteira(), 2);
         assert_eq!(layout.campo_codigo_cedente(), "0001");
-        assert_eq!(layout.campo_nosso_numero(&t).unwrap(), "123456781234567890");
-        assert_eq!(layout.free_field(&t).unwrap(), "0000012345678123456789017");
+        assert_eq!(layout.campo_nosso_numero(&t), "123456781234567890");
+        assert_eq!(layout.campo_livre(&t).unwrap(), "0000012345678123456789017");
+        assert_eq!(
+            layout.free_field(&t).unwrap(),
+            layout.campo_livre(&t).unwrap()
+        );
         assert_eq!(layout.barcode(&t).unwrap().len(), 44);
+        t.valor = 1.005;
+        let tied_barcode = layout.barcode(&t).unwrap();
+        assert_eq!(&tied_barcode[9..19], "0000000100");
+        t.valor = 1.015;
+        let tied_barcode = layout.barcode(&t).unwrap();
+        assert_eq!(&tied_barcode[9..19], "0000000102");
+        t.valor = 123.45;
 
-        t.nosso_numero = "123".into();
-        assert_eq!(layout.free_field(&t), Err(BoletoError::InvalidFreeField));
+        let alpha_doc = CoraLayout {
+            documento_cedente: "AB.123.456/0001-90".into(),
+            agencia: "A1".into(),
+        };
+        assert_eq!(alpha_doc.campo_nosso_numero(&t), "AB1234561234567890");
+        assert_eq!(
+            alpha_doc.campo_livre(&t),
+            Err(BoletoError::InvalidFreeField)
+        );
+
+        let mut remessa = Vec::new();
+        let expected = [
+            (
+                layout.gerar_registro_header_240(1).unwrap_err(),
+                "Remessa 240",
+            ),
+            (
+                layout
+                    .gerar_registro_header_400(1, &mut remessa)
+                    .unwrap_err(),
+                "Remessa 400",
+            ),
+            (layout.ler_retorno_240(&[]).unwrap_err(), "Retorno 240"),
+            (layout.ler_retorno_400(&[]).unwrap_err(), "Retorno 400"),
+        ];
+        for (error, operation) in expected {
+            assert_eq!(error, CoraError::MetodoNaoImplementado(operation));
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "ESSE METODO TACBrBancoCora {operation} NÃO ESTÁ IMPLEMENTADO NESSA CLASSE"
+                )
+            );
+        }
     }
 
     #[test]
