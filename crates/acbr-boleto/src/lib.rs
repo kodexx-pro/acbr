@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+mod banks_extra;
 mod cnab240_bb;
 mod cnab240_return_bb;
 mod cnab400_bb;
@@ -13,6 +14,10 @@ pub use cnab240_return_bb::{
     BancoBrasilCnab240CabecalhoRetorno, BancoBrasilCnab240Retorno, BancoBrasilCnab240TituloRetorno,
 };
 mod sicredi;
+pub use banks_extra::{
+    AlfaLayout, BtgPactualLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout,
+    PefisaLayout, UnicredRsLayout, VortxLayout,
+};
 pub use cnab400_bb::{
     BancoBrasilCnab400Cedente, BancoBrasilCnab400Remessa, BancoBrasilCnab400Titulo,
 };
