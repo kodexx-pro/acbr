@@ -8,6 +8,8 @@ mod banks_extra;
 mod cnab240_bb;
 mod cnab240_return_bb;
 mod cnab400_bb;
+mod cnab400_bradesco;
+pub use cnab400_bradesco::{BradescoCnab400Avalista, BradescoCnab400Titulo};
 mod cnab400_return_bb;
 pub use cnab240_bb::{BancoBrasilCnab240Headers, BancoBrasilCnab240Remessa};
 pub use cnab240_return_bb::{
@@ -21,9 +23,10 @@ pub use pricing::{DadosTituloMensagens, PrazoInstrucao, TipoDesconto};
 pub use webservice::{BoletoWebServiceUrl, ConfiguracaoAmbienteWebService, WebServiceUrlError};
 mod sicredi;
 pub use banks_extra::{
-    AlfaLayout, BtgPactualLayout, CoraError, CoraLayout, CredisanLayout, FibraLayout,
-    IndustrialBrasilLayout, PefisaLayout, PenseBankError, PenseBankLayout, PineBradescoLayout,
-    QiTechLayout, UnicredRsLayout, UnicredScLayout, Uy3Layout, VortxLayout,
+    AlfaLayout, Bradesco400HeaderFields, Bradesco400Variant, BtgPactualLayout, CoraError,
+    CoraLayout, CredisanLayout, FibraLayout, IndustrialBrasilLayout, PefisaLayout, PenseBankError,
+    PenseBankLayout, PineBradescoLayout, QiTechLayout, UnicredRsLayout, UnicredScLayout, Uy3Layout,
+    VortxLayout,
 };
 pub use cnab400_bb::{
     BancoBrasilCnab400Cedente, BancoBrasilCnab400Remessa, BancoBrasilCnab400Titulo,

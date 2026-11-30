@@ -410,6 +410,108 @@ impl BankLayout for CoraLayout {
     }
 }
 
+/// Variantes de remessa CNAB 400 que substituem o cabeçalho e as colunas 21–37 do detalhe Bradesco.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bradesco400Variant {
+    Athena,
+    Petra,
+    Multiplica,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bradesco400HeaderFields {
+    pub codigo_cedente: String,
+    pub nome_cedente: String,
+    pub parametro_movimento: String,
+    pub numero_remessa: i32,
+    pub data_geracao: crate::Date,
+}
+
+impl Bradesco400Variant {
+    /// Gera o detalhe Bradesco e aplica a substituição específica da instituição.
+    pub fn gerar_detalhe_400(
+        self,
+        title: &crate::BradescoCnab400Titulo,
+    ) -> Result<String, BoletoError> {
+        self.gerar_transacao_400(&title.gerar_detalhe()?)
+    }
+
+    /// Gera o registro de transação da variante, que no ACBr adiciona somente o detalhe principal.
+    pub fn gerar_registro_transacao_400(
+        self,
+        title: &crate::BradescoCnab400Titulo,
+        registros_anteriores: usize,
+    ) -> Result<String, BoletoError> {
+        if registros_anteriores >= 999_999 {
+            return Err(BoletoError::InvalidCnabRecord);
+        }
+        let mut title = title.clone();
+        title.sequencial = registros_anteriores + 1;
+        self.gerar_detalhe_400(&title)
+    }
+
+    fn nome_banco(self) -> &'static str {
+        match self {
+            Self::Athena => "ATHENABANCO",
+            Self::Petra => "PETRABANCO",
+            Self::Multiplica => "MULTIPLICABANCO",
+        }
+    }
+
+    pub fn gerar_header_400(self, fields: &Bradesco400HeaderFields) -> Result<String, BoletoError> {
+        let date = format!(
+            "{:02}{:02}{:02}",
+            fields.data_geracao.day,
+            fields.data_geracao.month,
+            fields.data_geracao.year.rem_euclid(100)
+        );
+        let header = format!(
+            "01REMESSA01{}{}{}237{}{}       {}{:07}{}000001",
+            pad_right_chars("COBRANCA", 15, ' '),
+            pad_left_chars(&fields.codigo_cedente, 20, '0'),
+            pad_right_chars(&fields.nome_cedente, 30, ' '),
+            pad_right_chars(self.nome_banco(), 15, ' '),
+            date,
+            pad_left_chars(&fields.parametro_movimento, 3, ' '),
+            fields.numero_remessa,
+            " ".repeat(277),
+        );
+        if header.chars().count() == 400 {
+            Ok(header.to_uppercase())
+        } else {
+            Err(BoletoError::InvalidRecordField)
+        }
+    }
+
+    pub fn gerar_transacao_400(self, linha_bradesco: &str) -> Result<String, BoletoError> {
+        let chars: Vec<char> = linha_bradesco.chars().collect();
+        if !linha_bradesco.is_ascii() || !matches!(chars.len(), 400 | 444) {
+            return Err(BoletoError::InvalidRecordField);
+        }
+        let mut result: String = chars[..20].iter().collect();
+        result.push_str(&"0".repeat(17));
+        result.extend(chars[37..].iter());
+        Ok(result.to_uppercase())
+    }
+}
+
+fn pad_left_chars(value: &str, width: usize, fill: char) -> String {
+    let len = value.chars().count();
+    if len >= width {
+        value.chars().take(width).collect()
+    } else {
+        format!("{}{}", fill.to_string().repeat(width - len), value)
+    }
+}
+fn pad_right_chars(value: &str, width: usize, fill: char) -> String {
+    let len = value.chars().count();
+    if len >= width {
+        value.chars().take(width).collect()
+    } else {
+        format!("{}{}", value, fill.to_string().repeat(width - len))
+    }
+}
+
 /// Banco Pine Bradesco: substitui a identificação do correspondente, a carteira,
 /// leitura de retorno, DV e campos do boleto na classe TACBrBancoPine.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1431,6 +1533,56 @@ mod pine_bradesco_tests {
         assert_eq!(
             bank.calcular_digito_verificador("04", &nosso_numero),
             Ok('P')
+        );
+    }
+}
+
+#[cfg(test)]
+mod bradesco_400_variant_tests {
+    use super::*;
+    use crate::Date;
+
+    #[test]
+    fn variant_headers_are_complete_400_character_records() {
+        let fields = Bradesco400HeaderFields {
+            codigo_cedente: "12345".into(),
+            nome_cedente: "Empresa".into(),
+            parametro_movimento: "MX".into(),
+            numero_remessa: 42,
+            data_geracao: Date::new(2026, 11, 30).unwrap(),
+        };
+        let cases = [
+            (Bradesco400Variant::Athena, "ATHENABANCO"),
+            (Bradesco400Variant::Petra, "PETRABANCO"),
+            (Bradesco400Variant::Multiplica, "MULTIPLICABANCO"),
+        ];
+        for (variant, bank_name) in cases {
+            let header = variant.gerar_header_400(&fields).unwrap();
+            assert_eq!(header.len(), 400);
+            assert!(header.starts_with("01REMESSA01COBRANCA"));
+            assert!(header.contains(bank_name));
+            assert!(header.contains("301126"));
+            assert!(header.ends_with("000001"));
+        }
+    }
+
+    #[test]
+    fn variant_detail_replaces_exactly_columns_21_through_37() {
+        let source = "x".repeat(444);
+        for variant in [
+            Bradesco400Variant::Athena,
+            Bradesco400Variant::Petra,
+            Bradesco400Variant::Multiplica,
+        ] {
+            let row = variant.gerar_transacao_400(&source).unwrap();
+            assert_eq!(row.len(), source.len());
+            assert_eq!(&row[..20], &"X".repeat(20));
+            assert_eq!(&row[20..37], &"0".repeat(17));
+            assert_eq!(&row[37..], &"X".repeat(444 - 37));
+        }
+        assert_eq!(
+            Bradesco400Variant::Athena.gerar_transacao_400("short"),
+            Err(BoletoError::InvalidRecordField)
         );
     }
 }
