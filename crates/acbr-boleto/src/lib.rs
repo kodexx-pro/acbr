@@ -430,6 +430,114 @@ impl BankLayout for BancoBrasilLayout {
     }
 }
 
+/// Campo livre do Asaas (461): prefixo fixo, Nosso Número com largura configurável e carteira.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsaasLayout {
+    pub nosso_numero: String,
+    pub tamanho_nosso_numero: usize,
+    pub carteira: String,
+}
+impl BankLayout for AsaasLayout {
+    fn bank_code(&self) -> &str {
+        "461"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        if self.tamanho_nosso_numero > 20 {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let nn = numeric_field(&self.nosso_numero, self.tamanho_nosso_numero)?;
+        let field = format!(
+            "111{}{}{}",
+            "0".repeat(20 - self.tamanho_nosso_numero),
+            nn,
+            numeric_field(&self.carteira, 2)?
+        );
+        if field.len() == 25 {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+/// Campo livre do BS2 (218), com número já formatado e DV, conforme a unit ACBr do banco.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bs2Layout {
+    pub codigo_cedente: String,
+    pub nosso_numero_com_dv: String,
+}
+impl BankLayout for Bs2Layout {
+    fn bank_code(&self) -> &str {
+        "218"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let field = format!(
+            "001{}{}8",
+            numeric_field(&self.codigo_cedente, 10)?,
+            numeric_field(&self.nosso_numero_com_dv, 11)?
+        );
+        if field.len() == 25 {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+/// Campo livre do C6 Bank (336), com modo de emissão pré-classificado (3 banco / 4 cedente).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct C6Layout {
+    pub codigo_cedente: String,
+    pub nosso_numero: String,
+    pub carteira: String,
+    pub codigo_emissao: char,
+}
+impl BankLayout for C6Layout {
+    fn bank_code(&self) -> &str {
+        "336"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        if !matches!(self.codigo_emissao, '3' | '4') {
+            return Err(BoletoError::InvalidFreeField);
+        }
+        let field = format!(
+            "{}{}{}{}",
+            numeric_field(&self.codigo_cedente, 12)?,
+            numeric_field(&self.nosso_numero, 10)?,
+            numeric_field(&self.carteira, 2)?,
+            self.codigo_emissao
+        );
+        if field.len() == 25 {
+            Ok(field)
+        } else {
+            Err(BoletoError::InvalidFreeField)
+        }
+    }
+}
+
+/// Campo livre do ABC Brasil (246), com DV módulo 10 de agência + carteira + operação + nosso número.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbcBrasilLayout {
+    pub agencia: String,
+    pub carteira: String,
+    pub operacao: String,
+    pub nosso_numero: String,
+}
+impl BankLayout for AbcBrasilLayout {
+    fn bank_code(&self) -> &str {
+        "246"
+    }
+    fn free_field(&self, _title: &Titulo) -> Result<String, BoletoError> {
+        let body = format!(
+            "{}{}{}{}",
+            numeric_field(&self.agencia, 4)?,
+            numeric_field(&self.carteira, 3)?,
+            numeric_field(&self.operacao, 7)?,
+            numeric_field(&self.nosso_numero, 10)?
+        );
+        let dv = modulo10(&body)?;
+        Ok(format!("{body}{dv}"))
+    }
+}
+
 /// Campo livre do Sicoob (756), para carteiras legadas 1/3 e nova carteira 9.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SicoobLayout {
@@ -541,10 +649,19 @@ impl FixedWidthRecord {
         align_right: bool,
         pad: char,
     ) -> Result<(), BoletoError> {
+        let zero_start = start.saturating_sub(1);
+        let end = zero_start.saturating_add(length);
+        let overlaps = self
+            .fields
+            .iter()
+            .any(|(old_start, old_len, _)| zero_start < old_start + old_len && *old_start < end);
         if start == 0
             || length == 0
-            || start.saturating_sub(1).saturating_add(length) > self.width
+            || end > self.width
             || value.chars().count() > length
+            || !value.is_ascii()
+            || !pad.is_ascii()
+            || overlaps
         {
             return Err(BoletoError::InvalidRecordField);
         }
@@ -555,12 +672,15 @@ impl FixedWidthRecord {
         ));
         Ok(())
     }
-    pub fn render(&self, fill: char) -> String {
+    pub fn render(&self, fill: char) -> Result<String, BoletoError> {
+        if !fill.is_ascii() {
+            return Err(BoletoError::InvalidRecordField);
+        }
         let mut out = vec![fill; self.width];
         for (start, length, value) in &self.fields {
             out[*start..*start + *length].copy_from_slice(&value.chars().collect::<Vec<_>>());
         }
-        out.into_iter().collect()
+        Ok(out.into_iter().collect())
     }
 }
 fn format_field(value: &str, width: usize, right: bool, pad: char) -> String {
@@ -639,7 +759,16 @@ mod tests {
         let mut record = FixedWidthRecord::new(10);
         record.set(1, 3, "001", true, '0').unwrap();
         record.set(4, 7, "ACBR", false, ' ').unwrap();
-        assert_eq!(record.render(' '), "001ACBR   ");
+        assert_eq!(record.render(' ').unwrap(), "001ACBR   ");
+        assert_eq!(
+            record.set(2, 2, "XX", false, ' '),
+            Err(BoletoError::InvalidRecordField)
+        );
+        assert_eq!(
+            record.set(1, 1, "é", false, ' '),
+            Err(BoletoError::InvalidRecordField)
+        );
+        assert_eq!(record.render('é'), Err(BoletoError::InvalidRecordField));
         assert_eq!(
             record.set(9, 4, "FAIL", false, ' '),
             Err(BoletoError::InvalidRecordField)
@@ -691,6 +820,34 @@ mod tests {
             santander.free_field(&title).unwrap(),
             "9123456712345678901230001"
         );
+        let abc = AbcBrasilLayout {
+            agencia: "1234".into(),
+            carteira: "17".into(),
+            operacao: "7654321".into(),
+            nosso_numero: "1234567890".into(),
+        };
+        assert_eq!(abc.free_field(&title).unwrap().len(), 25);
+        let asaas = AsaasLayout {
+            nosso_numero: "12345678901".into(),
+            tamanho_nosso_numero: 11,
+            carteira: "01".into(),
+        };
+        assert_eq!(
+            asaas.free_field(&title).unwrap(),
+            "1110000000001234567890101"
+        );
+        let bs2 = Bs2Layout {
+            codigo_cedente: "1234567890".into(),
+            nosso_numero_com_dv: "12345678901".into(),
+        };
+        assert_eq!(bs2.free_field(&title).unwrap(), "0011234567890123456789018");
+        let c6 = C6Layout {
+            codigo_cedente: "123456789012".into(),
+            nosso_numero: "1234567890".into(),
+            carteira: "01".into(),
+            codigo_emissao: '4',
+        };
+        assert_eq!(c6.free_field(&title).unwrap(), "1234567890121234567890014");
         let bb = BancoBrasilLayout {
             convenio: "123456".into(),
             nosso_numero_formatado: "12345678901234567".into(),
