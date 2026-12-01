@@ -28,25 +28,30 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 
 > RSA-SHA1 foi incluído por compatibilidade com o perfil XMLDSig legado indicado para NF-e. Ele é obsoleto para novos protocolos; não reutilize esta rotina fora da integração fiscal compatível.
 
-### Fase 3 — WebServices SEFAZ (operações iniciais implementadas; sem homologação)
+### Fase 3 — WebServices SEFAZ (operações tipadas parciais; sem homologação)
 
 - [x] Transporte SOAP 1.2 via mTLS com TLS mínimo 1.2, timeout configurável, sem redirecionamento e tamanho máximo de resposta.
 - [x] Exigir ambiente e URL HTTPS explicitamente; não há fallback de endpoint nem seleção implícita. Namespace e ação são definidos pelas operações suportadas.
 - [x] Implementar autorização de lote (`enviNFe`, 1–50 documentos; síncrono limitado a 1), retorno de autorização (`consReciNFe`) e consulta de protocolo (`consSitNFe`), assinando as NF-e do lote com A1.
+- [x] Implementar registro de cancelamento (`envEvento`, evento 110111) com `infEvento` assinado por A1, validação dos dados essenciais e leitura do resultado `retEnvEvento/retEvento/infEvento`.
+- [ ] Inutilização não exposta como operação: a NT 2023.002 v1.02 publicada em 27/10/2026 anuncia eliminação dos serviços de inutilização; não foi implementado envio legado. Reavaliar apenas se nova NT oficial estabelecer serviço substituto ou cronograma de transição aplicável.
 - [x] Interpretar `retEnviNFe`, `retConsReciNFe`, `retConsSitNFe`, `infProt` e SOAP Fault em resultado estruturado, limitando tamanho e texto e conferindo namespace e ambiente retornado.
+- [x] Interpretar resultado básico do evento (`retEnvEvento/retEvento/infEvento`); o extrator expõe status, motivo, chave e protocolo quando presentes.
 - [ ] Implementar configuração/registro versionado de endpoints por UF, autorizador, serviço e ambiente; a aplicação deve consultar as listas oficiais vigentes.
-- [ ] Completar os campos de protocolo e os códigos/motivos de rejeição e cobrir variantes de todas as UFs/autorizadores; adicionar inutilização, eventos, status, cadastro e distribuição.
+- [ ] Completar os campos de protocolo e os códigos/motivos de rejeição e cobrir variantes de todas as UFs/autorizadores; adicionar eventos além do cancelamento, status, cadastro e distribuição.
 - [ ] Implementar política explícita de retry/idempotência e fluxos de contingência; erros de transporte permanecem genéricos, sem ecoar payload ou credenciais.
 - [x] Testar SOAP 1.2/mTLS com certificado de teste em servidor HTTPS local e validação XSD offline.
 - [ ] Ampliar contratos de resposta para UFs/autorizadores e homologar em ambiente SEFAZ.
 
-O transporte e as operações locais estão implementados, mas não houve conexão à SEFAZ nem envio de nota real. A fase não está completa: o chamador fornece endpoint oficial do autorizador/serviço/ambiente; os resultados são parciais e não substituem interpretação integral do protocolo fiscal. A validação XSD foi executada para a fixture da crate, não para toda a NF-e. Ainda não há validação de cadeia, validade, revogação ou OIDs ICP-Brasil do certificado A1.
+O transporte e as operações locais estão implementados, mas não houve conexão à SEFAZ nem envio de documento real. A fase não está completa: o chamador fornece endpoint oficial do autorizador/serviço/ambiente; os resultados são parciais e não substituem interpretação integral do protocolo fiscal. A validação XSD foi executada para fixtures da crate, não para todo o leiaute NF-e ou evento. Ainda não há validação de cadeia, validade, revogação ou OIDs ICP-Brasil do certificado A1.
+
+O Portal Nacional publicou a NT 2023.002 v1.02 em 27/10/2026 com a descrição de eliminação da autorização assíncrona e dos serviços de inutilização. Como não encontrei no aviso oficial consultado um cronograma detalhado aplicável a cada autorizador/UF, esta crate não assume uma data uniforme e não oferece a operação de inutilização. A autorização assíncrona permanece no cliente legado por compatibilidade do contrato, mas não deve ser escolhida sem confirmar a disponibilidade oficial do ambiente.
 
 ## Referência
 
 Manual de Orientação do Contribuinte — MOC versão 7.0 e anexos de leiaute/regra de validação, publicados no [Portal Nacional da NF-e](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=ndIjl+iEFdE%3D). Antes de liberar funcionalidades fiscais, confirmar a versão dos esquemas XSD e notas técnicas adotadas pelos serviços nacionais/estaduais.
 
-Referências operacionais oficiais consultadas em 2026-11-30: [MOC 7.0 (TLS 1.2+ e SOAP 1.2)](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=LrBx7WT9PuA%3D#page=52), [NT 2016.002 (serviços, métodos e parâmetros `nfeDadosMsg`/`nfeResultMsg`)](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=mqf2EDdt9Ug%3D#page=13), [Portal Nacional — URLs oficiais por serviço/UF](https://www.nfe.fazenda.gov.br/portal/WebServices.aspx?AspxAutoDetectCookieSupport=1), [Portal SVRS — serviços por UF/ambiente](https://dfe-portal.svrs.rs.gov.br/NFE/Servicos), [SEFAZ-SP — URLs dos Web Services](https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WEBSERVICES.aspx) e [SEFAZ-PR — endpoints NF-e 4.00](https://sped.fazenda.pr.gov.br/NFe/Pagina/Enderecos-dos-ambientes-de-homologacao-e-producao-Versao-400). Os endpoints são variáveis; não foram embutidos como defaults.
+Referências operacionais oficiais consultadas em 2026-12-01: [MOC 7.0, seção 5.9 — cancelamento 110111 e nProt de 15 dígitos](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=LrBx7WT9PuA%3D#page=105), [NT 2016.002 — serviços, métodos e parâmetros `nfeDadosMsg`/`nfeResultMsg`](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=mqf2EDdt9Ug%3D#page=13), [NT 2023.002 v1.02 — publicação oficial e alterações vigentes](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=04BIflQt1aY%3D), [Portal Nacional — URLs oficiais por serviço/UF](https://www.nfe.fazenda.gov.br/portal/WebServices.aspx?AspxAutoDetectCookieSupport=1), [Portal SVRS — serviços por UF/ambiente](https://dfe-portal.svrs.rs.gov.br/NFE/Servicos), [SEFAZ-SP — URLs dos Web Services](https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WEBSERVICES.aspx), [SEFAZ-PR — endpoints NF-e 4.00](https://sped.fazenda.pr.gov.br/NFe/Pagina/Enderecos-dos-ambientes-de-homologacao-e-producao-Versao-400) e o fluxo Pascal [TACBrNFe.Cancelamento/EnviarEvento em ACBrNFe.pas](https://github.com/frones/ACBr/blob/master/Fontes/ACBrDFe/ACBrNFe/ACBrNFe.pas). A cópia trunk2 não está configurada como remote local; a comparação não é de revisão imutável. Os endpoints são variáveis; não foram embutidos como defaults.
 
 ## XSD, assinatura independente e reprodução local
 

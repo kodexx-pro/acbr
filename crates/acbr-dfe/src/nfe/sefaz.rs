@@ -158,6 +158,7 @@ pub enum SefazService {
     Authorization,
     AuthorizationReturn,
     ProtocolQuery,
+    EventReception,
 }
 impl SefazService {
     fn wsdl_name(self) -> &'static str {
@@ -165,6 +166,7 @@ impl SefazService {
             Self::Authorization => "NFeAutorizacao4",
             Self::AuthorizationReturn => "NFeRetAutorizacao4",
             Self::ProtocolQuery => "NFeConsultaProtocolo4",
+            Self::EventReception => "NFeRecepcaoEvento4",
         }
     }
     fn operation_name(self) -> &'static str {
@@ -172,6 +174,7 @@ impl SefazService {
             Self::Authorization => "nfeAutorizacaoLote",
             Self::AuthorizationReturn => "nfeRetAutorizacaoLote",
             Self::ProtocolQuery => "nfeConsultaNF",
+            Self::EventReception => "nfeRecepcaoEvento",
         }
     }
     fn request_root(self) -> &'static str {
@@ -179,6 +182,7 @@ impl SefazService {
             Self::Authorization => "enviNFe",
             Self::AuthorizationReturn => "consReciNFe",
             Self::ProtocolQuery => "consSitNFe",
+            Self::EventReception => "envEvento",
         }
     }
     fn result_root(self) -> &'static str {
@@ -186,6 +190,7 @@ impl SefazService {
             Self::Authorization => "retEnviNFe",
             Self::AuthorizationReturn => "retConsReciNFe",
             Self::ProtocolQuery => "retConsSitNFe",
+            Self::EventReception => "retEnvEvento",
         }
     }
     fn service_namespace(self) -> String {
@@ -220,6 +225,11 @@ impl SefazOperation {
             service: SefazService::ProtocolQuery,
         }
     }
+    pub const fn event_reception() -> Self {
+        Self {
+            service: SefazService::EventReception,
+        }
+    }
     pub const fn service(self) -> SefazService {
         self.service
     }
@@ -250,6 +260,7 @@ impl SefazOperation {
             SefazService::Authorization => input.to_owned(),
             SefazService::AuthorizationReturn => format!("<consReciNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><nRec>{}</nRec></consReciNFe>", xml_escape(input)),
             SefazService::ProtocolQuery => format!("<consSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>{}</chNFe></consSitNFe>", xml_escape(input)),
+            SefazService::EventReception => input.to_owned(),
         }
     }
 }
@@ -363,6 +374,27 @@ impl SefazClient {
         let payload = operation.request_payload(self.endpoint.environment(), access_key);
         self.execute(&operation, &payload)
     }
+    /// Registra evento de cancelamento (tpEvento=110111), assinado com a chave
+    /// A1 carregada em memória. Não envia nada além do endpoint configurado.
+    pub fn cancel(
+        &self,
+        batch_id: &str,
+        cancellation: &NfeCancellation,
+    ) -> Result<SefazServiceResult, NfeError> {
+        if !valid_numeric_identifier(batch_id, 15) {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        let unsigned = cancellation.to_xml(self.endpoint.environment(), batch_id)?;
+        let signed = super::signature::sign_xml_fragment(
+            &unsigned,
+            "infEvento",
+            &cancellation.event_id(),
+            &self.signing_key,
+            &self.certificate_der,
+        )?;
+        self.execute(&SefazOperation::event_reception(), &signed)
+    }
+
     fn execute(
         &self,
         operation: &SefazOperation,
@@ -412,6 +444,170 @@ impl SefazClient {
             body,
         })
     }
+}
+
+/// Pedido tipado de evento de cancelamento NF-e (MOC 7.0, tpEvento 110111).
+/// Os campos são públicos para facilitar composição; `to_xml` revalida tudo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeCancellation {
+    pub c_uf: String,
+    pub issuer_cnpj: String,
+    pub access_key: String,
+    pub authorization_protocol: String,
+    pub occurred_at: String,
+    pub justification: String,
+}
+
+impl NfeCancellation {
+    pub fn event_id(&self) -> String {
+        format!("ID110111{}01", self.access_key)
+    }
+
+    pub fn to_xml(
+        &self,
+        environment: SefazEnvironment,
+        batch_id: &str,
+    ) -> Result<String, NfeError> {
+        self.validate()?;
+        if !valid_numeric_identifier(batch_id, 15) {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(format!(
+            "<envEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>{}</idLote><evento versao=\"1.00\"><infEvento Id=\"{}\"><cOrgao>{}</cOrgao><tpAmb>{}</tpAmb><CNPJ>{}</CNPJ><chNFe>{}</chNFe><dhEvento>{}</dhEvento><tpEvento>110111</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento><detEvento versao=\"1.00\"><descEvento>Cancelamento</descEvento><nProt>{}</nProt><xJust>{}</xJust></detEvento></infEvento></evento></envEvento>",
+            batch_id,
+            self.event_id(),
+            self.c_uf,
+            environment.tp_amb(),
+            self.issuer_cnpj,
+            self.access_key,
+            xml_escape(&self.occurred_at),
+            self.authorization_protocol,
+            xml_escape(&self.justification),
+        ))
+    }
+
+    fn validate(&self) -> Result<(), NfeError> {
+        if !valid_state_code(&self.c_uf)
+            || !valid_numeric_identifier(&self.issuer_cnpj, 14)
+            || self.issuer_cnpj.len() != 14
+            || !crate::util::validar_cnpj_dfe(&self.issuer_cnpj)
+            || !crate::util::validar_chave(&self.access_key)
+            || self.access_key.get(0..2) != Some(self.c_uf.as_str())
+            // MOC allows a certificate from the head office or another branch
+            // that shares the issuer's eight-digit CNPJ base.
+            || self.access_key.get(6..14) != self.issuer_cnpj.get(0..8)
+            || !valid_authorization_protocol(&self.authorization_protocol)
+            || !valid_rfc3339_datetime(&self.occurred_at)
+            || !valid_justification(&self.justification)
+        {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(())
+    }
+}
+
+fn valid_state_code(code: &str) -> bool {
+    matches!(
+        code,
+        "11" | "12"
+            | "13"
+            | "14"
+            | "15"
+            | "16"
+            | "17"
+            | "21"
+            | "22"
+            | "23"
+            | "24"
+            | "25"
+            | "26"
+            | "27"
+            | "28"
+            | "29"
+            | "31"
+            | "32"
+            | "33"
+            | "35"
+            | "41"
+            | "42"
+            | "43"
+            | "50"
+            | "51"
+            | "52"
+            | "53"
+    )
+}
+
+fn valid_justification(value: &str) -> bool {
+    let count = value.chars().count();
+    (15..=255).contains(&count) && !value.chars().any(char::is_control)
+}
+
+fn valid_authorization_protocol(value: &str) -> bool {
+    // MOC 7.0, tabela do evento 110111 (P23): nProt possui 15 posições.
+    value.len() == 15 && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn valid_rfc3339_datetime(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if !value.is_ascii()
+        || bytes.len() < 20
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || bytes.get(10) != Some(&b'T')
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+    {
+        return false;
+    }
+    if ![0..4, 5..7, 8..10, 11..13, 14..16, 17..19]
+        .into_iter()
+        .all(|range| bytes[range].iter().all(u8::is_ascii_digit))
+    {
+        return false;
+    }
+    let year = value[0..4].parse::<u32>().ok();
+    let month = value[5..7].parse::<u32>().ok();
+    let day = value[8..10].parse::<u32>().ok();
+    let hour = value[11..13].parse::<u32>().ok();
+    let minute = value[14..16].parse::<u32>().ok();
+    let second = value[17..19].parse::<u32>().ok();
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) =
+        (year, month, day, hour, minute, second)
+    else {
+        return false;
+    };
+    let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap_year => 29,
+        2 => 28,
+        _ => return false,
+    };
+    if day == 0 || day > days_in_month || hour > 23 || minute > 59 || second > 60 {
+        return false;
+    }
+    let mut suffix = &value[19..];
+    if suffix.starts_with('.') {
+        let fraction_len = suffix[1..].bytes().take_while(u8::is_ascii_digit).count();
+        if fraction_len == 0 {
+            return false;
+        }
+        suffix = &suffix[1 + fraction_len..];
+    }
+    if suffix == "Z" {
+        return true;
+    }
+    if suffix.len() != 6
+        || !matches!(suffix.as_bytes()[0], b'+' | b'-')
+        || suffix.as_bytes()[3] != b':'
+    {
+        return false;
+    }
+    let offset_hour = suffix[1..3].parse::<u32>().ok();
+    let offset_minute = suffix[4..6].parse::<u32>().ok();
+    matches!((offset_hour, offset_minute), (Some(h), Some(m)) if h <= 23 && m <= 59)
 }
 
 /// Resposta bruta do serviço. Pode conter dados fiscais; evite imprimi-la em
@@ -541,9 +737,9 @@ fn result_from_node(
     let is_nfe_node = |node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
         node.tag_name().namespace() == root.tag_name().namespace()
     };
-    let protocol = root
-        .descendants()
-        .find(|n| n.is_element() && n.tag_name().name() == "infProt" && is_nfe_node(*n));
+    let protocol = root.descendants().find(|n| {
+        n.is_element() && matches!(n.tag_name().name(), "infProt" | "infEvento") && is_nfe_node(*n)
+    });
     SefazServiceResult {
         service,
         environment: response.environment,
@@ -553,7 +749,9 @@ fn result_from_node(
         x_motivo: direct_child_text(root, "xMotivo", &is_nfe_node),
         n_rec: descendant_child_text(root, "nRec", &is_nfe_node),
         access_key: protocol.and_then(|n| direct_child_text(n, "chNFe", &is_nfe_node)),
-        protocol: protocol.and_then(|n| direct_child_text(n, "nProt", &is_nfe_node)),
+        protocol: protocol
+            .and_then(|n| direct_child_text(n, "nProt", &is_nfe_node))
+            .or_else(|| direct_child_text(root, "nProt", &is_nfe_node)),
         protocol_c_stat: protocol.and_then(|n| direct_child_text(n, "cStat", &is_nfe_node)),
         protocol_x_motivo: protocol.and_then(|n| direct_child_text(n, "xMotivo", &is_nfe_node)),
         soap_fault: None,
@@ -611,6 +809,45 @@ pub(crate) mod tests {
     use super::*;
     const TEST_P12: &[u8] = include_bytes!("testdata/test-identity.p12");
     const TEST_PASSWORD: &str = "fixture-password";
+
+    fn independent_event_signature_check(xml: &str) -> (bool, String) {
+        use std::{
+            process::Command,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "acbr-dfe-event-{}-{}.xml",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, xml).unwrap();
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        #[cfg(windows)]
+        let result = Command::new("powershell.exe")
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+            .arg(manifest.join("tests/scripts/verify-nfe-signature.ps1"))
+            .arg(&path)
+            .output()
+            .expect("PowerShell is required for independent XMLDSig verification");
+        #[cfg(not(windows))]
+        let result = Command::new("xmlsec1")
+            .args(["--verify", "--insecure", "--id-attr:Id", "infEvento"])
+            .arg("--pubkey-cert-der")
+            .arg(manifest.join("src/nfe/testdata/test-certificate.der"))
+            .arg(&path)
+            .output()
+            .expect("xmlsec1 is required; install xmlsec1");
+        let _ = std::fs::remove_file(path);
+        (
+            result.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            ),
+        )
+    }
     #[test]
     fn loads_a1_and_hides_password_errors() {
         assert!(A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).is_ok());
@@ -894,7 +1131,9 @@ pub(crate) mod tests {
                 }
             }
             let request = String::from_utf8_lossy(&bytes).into_owned();
-            let (result_root, status_xml) = if request.contains("<consReciNFe") {
+            let (result_root, status_xml) = if request.contains("<envEvento") {
+                ("retEnvEvento", "<cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><nProt>135260000000003</nProt></infEvento></retEvento>")
+            } else if request.contains("<consReciNFe") {
                 ("retConsReciNFe", "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
             } else if request.contains("<consSitNFe") {
                 ("retConsSitNFe", "<cStat>100</cStat><xMotivo>Autorizado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000002</nProt></infProt></protNFe>")
@@ -977,6 +1216,113 @@ pub(crate) mod tests {
         assert_eq!(result.protocol.as_deref(), Some("135260000000002"));
         assert!(request.contains(&format!("<chNFe>{key}</chNFe>")));
         key.clear();
+    }
+
+    #[test]
+    fn cancellation_is_signed_and_processed_over_local_mtls() {
+        let (client, server) = local_mtls_client();
+        let access_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let cancellation = NfeCancellation {
+            c_uf: "35".into(),
+            issuer_cnpj: "11222333000181".into(),
+            access_key: access_key.clone(),
+            authorization_protocol: "135260000000001".into(),
+            occurred_at: "2026-11-30T12:30:00-03:00".into(),
+            justification: "Operacao cancelada pelo emitente".into(),
+        };
+        let result = client.cancel("000000000000001", &cancellation).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(result.c_stat.as_deref(), Some("128"));
+        assert_eq!(result.protocol_c_stat.as_deref(), Some("135"));
+        assert_eq!(result.access_key.as_deref(), Some(access_key.as_str()));
+        assert_eq!(result.protocol.as_deref(), Some("135260000000003"));
+        assert!(request.contains("NFeRecepcaoEvento4/nfeRecepcaoEvento"));
+        assert!(request.contains(&format!("<chNFe>{access_key}</chNFe>")));
+        assert!(request.contains("<tpEvento>110111</tpEvento>"));
+        assert!(request.contains("<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"));
+        let soap_request = request.split_once("\r\n\r\n").unwrap().1;
+        let event_start = soap_request.find("<envEvento ").unwrap();
+        let event_end = soap_request.find("</envEvento>").unwrap() + "</envEvento>".len();
+        let event_xml = &soap_request[event_start..event_end];
+        let (signature_valid, verifier_output) = independent_event_signature_check(event_xml);
+        assert!(signature_valid, "independent verifier: {verifier_output}");
+        let tampered_xml = event_xml.replace(
+            "Operacao cancelada pelo emitente",
+            "Operacao cancelada pelo emitente alterada",
+        );
+        assert!(!independent_event_signature_check(&tampered_xml).0);
+        assert!(NfeCancellation {
+            issuer_cnpj: "11222333000262".into(),
+            ..cancellation.clone()
+        }
+        .to_xml(SefazEnvironment::Homologation, "000000000000001")
+        .is_ok());
+        let mut invalid_protocol = NfeCancellation {
+            authorization_protocol: "1352600000000001".into(),
+            ..cancellation.clone()
+        };
+        assert_eq!(
+            invalid_protocol.to_xml(SefazEnvironment::Homologation, "000000000000001"),
+            Err(NfeError::InvalidSefazRequest)
+        );
+        invalid_protocol.authorization_protocol = "13526000000000".into();
+        assert_eq!(
+            invalid_protocol.to_xml(SefazEnvironment::Homologation, "000000000000001"),
+            Err(NfeError::InvalidSefazRequest)
+        );
+    }
+
+    #[test]
+    fn cancellation_rejects_invalid_contract_fields() {
+        let key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let mut event = NfeCancellation {
+            c_uf: "35".into(),
+            issuer_cnpj: "11222333000181".into(),
+            access_key: key,
+            authorization_protocol: "135260000000001".into(),
+            occurred_at: "2026-11-30T12:30:00-03:00".into(),
+            justification: "Operacao cancelada pelo emitente".into(),
+        };
+        assert!(event.to_xml(SefazEnvironment::Homologation, "1").is_ok());
+        event.justification = "curta".into();
+        assert_eq!(
+            event.to_xml(SefazEnvironment::Homologation, "1"),
+            Err(NfeError::InvalidSefazRequest)
+        );
+        event.justification = "Operacao cancelada pelo emitente".into();
+        event.issuer_cnpj = "22333444000181".into();
+        assert_eq!(
+            event.to_xml(SefazEnvironment::Homologation, "1"),
+            Err(NfeError::InvalidSefazRequest)
+        );
+        event.issuer_cnpj = "11222333000181".into();
+        event.occurred_at = "2026-02-30T12:30:00-03:00".into();
+        assert_eq!(
+            event.to_xml(SefazEnvironment::Homologation, "1"),
+            Err(NfeError::InvalidSefazRequest)
+        );
     }
     #[test]
     fn rejects_invalid_receipt_and_access_key_inputs() {

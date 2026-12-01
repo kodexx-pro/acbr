@@ -46,6 +46,19 @@ pub(super) fn sign_nfe_with_key(
     key: &PKeyRef<Private>,
     certificate_der: &[u8],
 ) -> Result<String, NfeError> {
+    let id = format!("NFe{}", nfe.access_key()?);
+    sign_xml_fragment(&nfe.to_xml()?, "infNFe", &id, key, certificate_der)
+}
+
+/// Assina um único fragmento fiscal identificado pelo atributo `Id` e insere
+/// a assinatura como irmão do fragmento (padrão usado por eventos assinados).
+pub(super) fn sign_xml_fragment(
+    xml: &str,
+    fragment_name: &str,
+    reference_id: &str,
+    key: &PKeyRef<Private>,
+    certificate_der: &[u8],
+) -> Result<String, NfeError> {
     let certificate = X509::from_der(certificate_der).map_err(|_| NfeError::InvalidCertificate)?;
     let certificate_key = certificate
         .public_key()
@@ -54,23 +67,33 @@ pub(super) fn sign_nfe_with_key(
         return Err(NfeError::CertificateKeyMismatch);
     }
 
-    let xml = nfe.to_xml()?;
-    let marker = "<infNFe ";
-    let start = xml.find(marker).ok_or(NfeError::XmlCanonicalization)?;
-    let end = xml.find("</infNFe>").ok_or(NfeError::XmlCanonicalization)? + "</infNFe>".len();
-    let inf_nfe = &xml[start..end];
-    // The default NF-e namespace is declared on <NFe>; canonicalizing this
-    // subtree as an independent document must preserve that in-scope binding.
-    let inf_nfe = inf_nfe.replacen(
-        "<infNFe ",
-        &format!("<infNFe xmlns=\"{NFE_NAMESPACE}\" "),
+    let document = Document::parse(xml).map_err(|_| NfeError::XmlCanonicalization)?;
+    let fragment = document
+        .descendants()
+        .find(|node| {
+            node.is_element()
+                && node.tag_name().name() == fragment_name
+                && node.attribute("Id") == Some(reference_id)
+                && node.tag_name().namespace() == Some(NFE_NAMESPACE)
+        })
+        .ok_or(NfeError::XmlCanonicalization)?;
+    let range = fragment.range();
+    let fragment_xml = &xml[range.clone()];
+    // Generated requests use an inherited default NF-e namespace. Add the
+    // binding to the signed subtree before canonicalizing it independently.
+    let open_tag = format!("<{fragment_name} ");
+    let namespaced = fragment_xml.replacen(
+        &open_tag,
+        &format!("<{fragment_name} xmlns=\"{NFE_NAMESPACE}\" "),
         1,
     );
-    let canonical_inf = canonicalize_xml(&inf_nfe)?;
+    if namespaced == fragment_xml {
+        return Err(NfeError::XmlCanonicalization);
+    }
+    let canonical_inf = canonicalize_xml(&namespaced)?;
     let digest = STANDARD.encode(Sha1::digest(&canonical_inf));
-    let id = nfe.access_key()?;
     let signed_info = format!(
-        "<SignedInfo xmlns=\"{DSIG_NAMESPACE}\"><CanonicalizationMethod Algorithm=\"{C14N_URI}\"></CanonicalizationMethod><SignatureMethod Algorithm=\"{RSA_SHA1_URI}\"></SignatureMethod><Reference URI=\"#NFe{id}\"><Transforms><Transform Algorithm=\"{ENVELOPED_URI}\"></Transform><Transform Algorithm=\"{C14N_URI}\"></Transform></Transforms><DigestMethod Algorithm=\"{SHA1_URI}\"></DigestMethod><DigestValue>{digest}</DigestValue></Reference></SignedInfo>"
+        "<SignedInfo xmlns=\"{DSIG_NAMESPACE}\"><CanonicalizationMethod Algorithm=\"{C14N_URI}\"></CanonicalizationMethod><SignatureMethod Algorithm=\"{RSA_SHA1_URI}\"></SignatureMethod><Reference URI=\"#{reference_id}\"><Transforms><Transform Algorithm=\"{ENVELOPED_URI}\"></Transform><Transform Algorithm=\"{C14N_URI}\"></Transform></Transforms><DigestMethod Algorithm=\"{SHA1_URI}\"></DigestMethod><DigestValue>{digest}</DigestValue></Reference></SignedInfo>"
     );
     let canonical_signed_info = canonicalize_xml(&signed_info)?;
     let mut signer =
@@ -88,9 +111,9 @@ pub(super) fn sign_nfe_with_key(
         "<Signature xmlns=\"{DSIG_NAMESPACE}\">{signed_info}<SignatureValue>{signature_value}</SignatureValue><KeyInfo><X509Data><X509Certificate>{certificate_value}</X509Certificate></X509Data></KeyInfo></Signature>"
     );
     let mut result = String::with_capacity(xml.len() + signature_xml.len());
-    result.push_str(&xml[..end]);
+    result.push_str(&xml[..range.end]);
     result.push_str(&signature_xml);
-    result.push_str(&xml[end..]);
+    result.push_str(&xml[range.end..]);
     Ok(result)
 }
 
