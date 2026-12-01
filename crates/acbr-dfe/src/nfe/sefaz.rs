@@ -242,7 +242,12 @@ impl SefazOperation {
         {
             return Err(NfeError::InvalidSefazRequest);
         }
-        Ok(format!("<soap12:Envelope xmlns:soap12=\"{SOAP12_NAMESPACE}\"><soap12:Body><nfeDadosMsg xmlns=\"{}\">{payload_xml}</nfeDadosMsg></soap12:Body></soap12:Envelope>", self.service.service_namespace()))
+        // Inclusive C14N would add any inherited SOAP prefix to signed nodes.
+        // Each wrapper uses its own default namespace, replaced by the payload's.
+        Ok(format!(
+            "<Envelope xmlns=\"{SOAP12_NAMESPACE}\"><Body><nfeDadosMsg xmlns=\"{}\">{payload_xml}</nfeDadosMsg></Body></Envelope>",
+            self.service.service_namespace()
+        ))
     }
     fn content_type(&self) -> Result<HeaderValue, NfeError> {
         HeaderValue::from_str(&format!(
@@ -497,7 +502,7 @@ impl NfeCancellation {
             // that shares the issuer's eight-digit CNPJ base.
             || self.access_key.get(6..14) != self.issuer_cnpj.get(0..8)
             || !valid_authorization_protocol(&self.authorization_protocol)
-            || !valid_rfc3339_datetime(&self.occurred_at)
+            || !valid_event_datetime(&self.occurred_at)
             || !valid_justification(&self.justification)
         {
             return Err(NfeError::InvalidSefazRequest);
@@ -540,7 +545,13 @@ fn valid_state_code(code: &str) -> bool {
 
 fn valid_justification(value: &str) -> bool {
     let count = value.chars().count();
-    (15..=255).contains(&count) && !value.chars().any(char::is_control)
+    // TJust restricts TString to Latin-1 without leading/trailing spaces.
+    (15..=255).contains(&count)
+        && !value.starts_with(' ')
+        && !value.ends_with(' ')
+        && value
+            .chars()
+            .all(|ch| (' '..='ÿ').contains(&ch) && !ch.is_control())
 }
 
 fn valid_authorization_protocol(value: &str) -> bool {
@@ -548,10 +559,10 @@ fn valid_authorization_protocol(value: &str) -> bool {
     value.len() == 15 && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn valid_rfc3339_datetime(value: &str) -> bool {
+fn valid_event_datetime(value: &str) -> bool {
     let bytes = value.as_bytes();
     if !value.is_ascii()
-        || bytes.len() < 20
+        || bytes.len() != 25
         || bytes.get(4) != Some(&b'-')
         || bytes.get(7) != Some(&b'-')
         || bytes.get(10) != Some(&b'T')
@@ -560,7 +571,7 @@ fn valid_rfc3339_datetime(value: &str) -> bool {
     {
         return false;
     }
-    if ![0..4, 5..7, 8..10, 11..13, 14..16, 17..19]
+    if ![0..4, 5..7, 8..10, 11..13, 14..16, 17..19, 20..22]
         .into_iter()
         .all(|range| bytes[range].iter().all(u8::is_ascii_digit))
     {
@@ -585,29 +596,18 @@ fn valid_rfc3339_datetime(value: &str) -> bool {
         2 => 28,
         _ => return false,
     };
-    if day == 0 || day > days_in_month || hour > 23 || minute > 59 || second > 60 {
-        return false;
-    }
-    let mut suffix = &value[19..];
-    if suffix.starts_with('.') {
-        let fraction_len = suffix[1..].bytes().take_while(u8::is_ascii_digit).count();
-        if fraction_len == 0 {
-            return false;
+    // TDateTimeUTC uses seconds and whole-hour offsets from -11:00 to +12:00.
+    (2000..=2099).contains(&year)
+        && (1..=days_in_month).contains(&day)
+        && hour <= 23
+        && minute <= 59
+        && second <= 59
+        && &value[22..] == ":00"
+        && match bytes[19] {
+            b'+' => &value[20..22] <= "12",
+            b'-' => &value[20..22] <= "11",
+            _ => false,
         }
-        suffix = &suffix[1 + fraction_len..];
-    }
-    if suffix == "Z" {
-        return true;
-    }
-    if suffix.len() != 6
-        || !matches!(suffix.as_bytes()[0], b'+' | b'-')
-        || suffix.as_bytes()[3] != b':'
-    {
-        return false;
-    }
-    let offset_hour = suffix[1..3].parse::<u32>().ok();
-    let offset_minute = suffix[4..6].parse::<u32>().ok();
-    matches!((offset_hour, offset_minute), (Some(h), Some(m)) if h <= 23 && m <= 59)
 }
 
 /// Resposta bruta do serviço. Pode conter dados fiscais; evite imprimi-la em
@@ -828,6 +828,7 @@ pub(crate) mod tests {
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
             .arg(manifest.join("tests/scripts/verify-nfe-signature.ps1"))
             .arg(&path)
+            .arg(manifest.join("src/nfe/testdata/test-certificate.der"))
             .output()
             .expect("PowerShell is required for independent XMLDSig verification");
         #[cfg(not(windows))]
@@ -1252,15 +1253,79 @@ pub(crate) mod tests {
         assert!(request.contains("<tpEvento>110111</tpEvento>"));
         assert!(request.contains("<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"));
         let soap_request = request.split_once("\r\n\r\n").unwrap().1;
-        let event_start = soap_request.find("<envEvento ").unwrap();
-        let event_end = soap_request.find("</envEvento>").unwrap() + "</envEvento>".len();
-        let event_xml = &soap_request[event_start..event_end];
-        let (signature_valid, verifier_output) = independent_event_signature_check(event_xml);
-        assert!(signature_valid, "independent verifier: {verifier_output}");
-        let tampered_xml = event_xml.replace(
+        let soap = ua_cryptography_xml_c14n::roxmltree::Document::parse(soap_request).unwrap();
+        let envelope = soap.root_element();
+        assert!(envelope.has_tag_name((SOAP12_NAMESPACE, "Envelope")));
+        let body = envelope.first_element_child().unwrap();
+        assert!(body.has_tag_name((SOAP12_NAMESPACE, "Body")));
+        let message = body.first_element_child().unwrap();
+        let wsdl = SefazService::EventReception.service_namespace();
+        assert!(message.has_tag_name((wsdl.as_str(), "nfeDadosMsg")));
+        let batch = message.first_element_child().unwrap();
+        assert!(batch.has_tag_name((NFE_NAMESPACE, "envEvento")));
+        let batch_xml = &soap_request[batch.range()];
+        let event = batch
+            .children()
+            .find(|node| node.has_tag_name((NFE_NAMESPACE, "evento")))
+            .unwrap();
+        let detail = event
+            .descendants()
+            .find(|node| node.has_tag_name((NFE_NAMESPACE, "detEvento")))
+            .unwrap();
+        let with_namespace = |node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
+            let tag = format!("<{} ", node.tag_name().name());
+            soap_request[node.range()].replacen(
+                &tag,
+                &format!("{tag}xmlns=\"{NFE_NAMESPACE}\" "),
+                1,
+            )
+        };
+        let validate_xsd = |xml, schema| {
+            super::super::tests::validate_test_xsd(xml, &format!("Evento_Canc_PL_v1.01/{schema}"))
+        };
+        const BATCH_XSD: &str = "envEventoCancNFe_v1.00.xsd";
+        const EVENT_XSD: &str = "eventoCancNFe_v1.00.xsd";
+        let standalone_event = with_namespace(event);
+        let standalone_detail = with_namespace(detail);
+        for (xml, schema) in [
+            (batch_xml, BATCH_XSD),
+            (standalone_event.as_str(), EVENT_XSD),
+            (standalone_detail.as_str(), "e110111_v1.00.xsd"),
+        ] {
+            let result = validate_xsd(xml, schema);
+            assert!(
+                result.status.success(),
+                "{schema} rejected the generated XML: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+
+        for xml in [batch_xml, soap_request] {
+            let (valid, output) = independent_event_signature_check(xml);
+            assert!(valid, "independent verifier: {output}");
+        }
+
+        // KeyInfo is required by the NF-e signature schema but outside the
+        // signed data. Supply the fixture certificate directly to the verifier.
+        let signature = event.last_element_child().unwrap();
+        let key_info = signature.last_element_child().unwrap();
+        assert!(key_info.has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "KeyInfo")));
+        let signed_without_key_info = batch_xml.replacen(&soap_request[key_info.range()], "", 1);
+        let result = validate_xsd(&signed_without_key_info, BATCH_XSD);
+        assert!(!result.status.success(), "XSD accepted a missing KeyInfo");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("KeyInfo"),
+            "expected a schema error for KeyInfo: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let (valid, output) = independent_event_signature_check(&signed_without_key_info);
+        assert!(valid, "cryptographic signature changed: {output}");
+
+        let tampered_xml = batch_xml.replace(
             "Operacao cancelada pelo emitente",
             "Operacao cancelada pelo emitente alterada",
         );
+        assert!(validate_xsd(&tampered_xml, BATCH_XSD).status.success());
         assert!(!independent_event_signature_check(&tampered_xml).0);
         assert!(NfeCancellation {
             issuer_cnpj: "11222333000262".into(),
@@ -1311,7 +1376,34 @@ pub(crate) mod tests {
             event.to_xml(SefazEnvironment::Homologation, "1"),
             Err(NfeError::InvalidSefazRequest)
         );
-        event.justification = "Operacao cancelada pelo emitente".into();
+        for justification in [
+            " Operacao cancelada pelo emitente",
+            "Operacao cancelada pelo emitente ",
+            "Operacao cancelada pelo emitente ✓",
+        ] {
+            event.justification = justification.into();
+            assert_eq!(
+                event.to_xml(SefazEnvironment::Homologation, "1"),
+                Err(NfeError::InvalidSefazRequest)
+            );
+        }
+        event.justification = "Operação cancelada pelo emitente".into();
+        for date in [
+            "2026-11-30T12:30:00Z",
+            "2026-11-30T12:30:00.1-03:00",
+            "2026-11-30T12:30:00-03:30",
+            "2026-11-30T12:30:60-03:00",
+            "2026-11-30T12:30:00-12:00",
+            "2100-11-30T12:30:00-03:00",
+        ] {
+            event.occurred_at = date.into();
+            assert_eq!(
+                event.to_xml(SefazEnvironment::Homologation, "1"),
+                Err(NfeError::InvalidSefazRequest)
+            );
+        }
+        event.occurred_at = "2028-02-29T12:30:00-03:00".into();
+        assert!(event.to_xml(SefazEnvironment::Homologation, "1").is_ok());
         event.issuer_cnpj = "22333444000181".into();
         assert_eq!(
             event.to_xml(SefazEnvironment::Homologation, "1"),

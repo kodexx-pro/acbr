@@ -34,7 +34,8 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [x] Exigir ambiente e URL HTTPS explicitamente; não há fallback de endpoint nem seleção implícita. Namespace e ação são definidos pelas operações suportadas.
 - [x] Implementar autorização de lote (`enviNFe`, 1–50 documentos; síncrono limitado a 1), retorno de autorização (`consReciNFe`) e consulta de protocolo (`consSitNFe`), assinando as NF-e do lote com A1.
 - [x] Implementar registro de cancelamento (`envEvento`, evento 110111) com `infEvento` assinado por A1, validação dos dados essenciais e leitura do resultado `retEnvEvento/retEvento/infEvento`.
-- [ ] Inutilização não exposta como operação: a NT 2023.002 v1.02 publicada em 27/10/2026 anuncia eliminação dos serviços de inutilização; não foi implementado envio legado. Reavaliar apenas se nova NT oficial estabelecer serviço substituto ou cronograma de transição aplicável.
+- [x] Validar `detEvento`, `evento` e `envEvento` do cancelamento 110111 com XSD oficiais e verificar a assinatura dentro do SOAP em teste local.
+- [ ] Mapear a disponibilidade da inutilização por autorizador e ambiente antes de portar a operação.
 - [x] Interpretar `retEnviNFe`, `retConsReciNFe`, `retConsSitNFe`, `infProt` e SOAP Fault em resultado estruturado, limitando tamanho e texto e conferindo namespace e ambiente retornado.
 - [x] Interpretar resultado básico do evento (`retEnvEvento/retEvento/infEvento`); o extrator expõe status, motivo, chave e protocolo quando presentes.
 - [ ] Implementar configuração/registro versionado de endpoints por UF, autorizador, serviço e ambiente; a aplicação deve consultar as listas oficiais vigentes.
@@ -45,7 +46,7 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 
 O transporte e as operações locais estão implementados, mas não houve conexão à SEFAZ nem envio de documento real. A fase não está completa: o chamador fornece endpoint oficial do autorizador/serviço/ambiente; os resultados são parciais e não substituem interpretação integral do protocolo fiscal. A validação XSD foi executada para fixtures da crate, não para todo o leiaute NF-e ou evento. Ainda não há validação de cadeia, validade, revogação ou OIDs ICP-Brasil do certificado A1.
 
-O Portal Nacional publicou a NT 2023.002 v1.02 em 27/10/2026 com a descrição de eliminação da autorização assíncrona e dos serviços de inutilização. Como não encontrei no aviso oficial consultado um cronograma detalhado aplicável a cada autorizador/UF, esta crate não assume uma data uniforme e não oferece a operação de inutilização. A autorização assíncrona permanece no cliente legado por compatibilidade do contrato, mas não deve ser escolhida sem confirmar a disponibilidade oficial do ambiente.
+A nota técnica especifica o desligamento da inutilização em AC, BA e SP. Ela não comprova o desligamento operacional nem estende a medida às demais UFs. Confirme a disponibilidade de inutilização e autorização assíncrona no ambiente escolhido antes de usar esses fluxos. [NT 2023.002 v1.02, seção 2.5](https://dfe-portal.svrs.rs.gov.br/NFE/DownloadArquivoEstatico/?sistema=NFE&tipoArquivo=3&nomeArquivo=NFe_NT2023.002_v1.02%20(Fim%20autoriza%C3%A7%C3%A3o%20ass%C3%ADncrona%20e%20inutiliza%C3%A7%C3%A3o).pdf).
 
 ## Referência
 
@@ -59,4 +60,4 @@ O caso de serialização do teste é validado offline contra o pacote oficial es
 
 Reprodução: cargo test -p acbr-dfe. Casos negativos incluem XML com modelo inválido, assinatura alterada, SOAP com namespace incorreto/Fault, ambiente divergente, senha PKCS#12 incorreta. O teste HTTPS usa apenas fixtures autoassinadas descartáveis e não acessa a rede externa.
 
-Limites: a validação XSD é só para o XML gerado por fixtures existentes, não para todo grupo fiscal/variante NF-e nem prova regras de negócio ou aceite. O pacote é uma cópia local identificada por hashes e versão; confirme no catálogo oficial antes de atualizar. Testes locais não substituem homologação SEFAZ, confiança/cadeia ICP-Brasil, validade/revogação do A1, nem garantem endpoint real.
+A validação XSD cobre as amostras de NF-e e o XML de entrada do evento 110111 enviado ao servidor local. Consulte a [proveniência dos esquemas de cancelamento](../crates/acbr-dfe/tests/schemas/Evento_Canc_PL_v1.01/README.md). O XSD de retorno, a cobertura de variantes fiscais, as regras de negócio, a confiança ICP-Brasil e a homologação SEFAZ seguem pendentes.

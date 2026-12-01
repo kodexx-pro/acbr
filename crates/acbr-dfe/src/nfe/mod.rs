@@ -1286,30 +1286,67 @@ pub(crate) mod tests {
     }
 
     #[cfg(feature = "std")]
+    pub(super) fn validate_test_xsd(xml: &str, schema: &str) -> std::process::Output {
+        let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/schemas")
+            .join(schema);
+        let path = write_test_xml(xml, "xsd");
+        let output = run_independent_tool(
+            "validate-nfe-xsd.ps1",
+            &[path.to_str().unwrap(), schema.to_str().unwrap()],
+        );
+        let _ = std::fs::remove_file(path);
+        output
+    }
+
+    #[cfg(feature = "std")]
     #[test]
-    fn pinned_official_xsd_bundle_matches_documented_sha256() {
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/schemas/PL_010h_v1.03");
+    fn pinned_official_xsd_bundles_match_documented_sha256() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/schemas");
         let expected = [
             (
-                "nfe_v4.00.xsd",
+                "PL_010h_v1.03/nfe_v4.00.xsd",
                 "920fd7c04a35b49d0b7f56792e650e63cef76cf1b23f10995b1bbec1f0202774",
             ),
             (
-                "leiauteNFe_v4.00.xsd",
+                "PL_010h_v1.03/leiauteNFe_v4.00.xsd",
                 "f1bedcdf38e8f6536be2f1a3fb8fb5c27a23364f62a8f7dab0ff884635a000e6",
             ),
             (
-                "tiposBasico_v4.00.xsd",
+                "PL_010h_v1.03/tiposBasico_v4.00.xsd",
                 "772619c85723e598840667ca66e7298a250442df47eeb94b397d2a333ce62047",
             ),
             (
-                "DFeTiposBasicos_v1.00.xsd",
+                "PL_010h_v1.03/DFeTiposBasicos_v1.00.xsd",
                 "22cc19e1bb09808ec475d0ad830303699cbf167d630e57023f7d7f1e7c2cb1cc",
             ),
             (
-                "xmldsig-core-schema_v1.01.xsd",
+                "PL_010h_v1.03/xmldsig-core-schema_v1.01.xsd",
                 "78f924e7c9cbeb1e4be900b3b1e7faf2d901972635842980fd43dabb533c512b",
+            ),
+            (
+                "Evento_Canc_PL_v1.01/e110111_v1.00.xsd",
+                "56fcdad336b281a9de5e7aae27850bc2c5bd7714e267c891e1b4d0dc227c65da",
+            ),
+            (
+                "Evento_Canc_PL_v1.01/envEventoCancNFe_v1.00.xsd",
+                "d3f1550b1c3fa6974690cc27e5b74a55fbec3dd11ecdd2992fbcd248b015d534",
+            ),
+            (
+                "Evento_Canc_PL_v1.01/eventoCancNFe_v1.00.xsd",
+                "3e5a2840a42f1f66bbbcb21066dcde6aa90407c1ef05456ad9ac38456d96982d",
+            ),
+            (
+                "Evento_Canc_PL_v1.01/leiauteEventoCancNFe_v1.00.xsd",
+                "9426ec0d8e3ce441c78d61cf2bd8b6910b7b1cc377a0b337a5a1a9dbe438a66f",
+            ),
+            (
+                "Evento_Canc_PL_v1.01/tiposBasico_v1.03.xsd",
+                "486f7b7e2ac053eddf87661858fbeb171f8dce2e805d501d388665269c95dbf3",
+            ),
+            (
+                "Evento_Canc_PL_v1.01/xmldsig-core-schema_v1.01.xsd",
+                "8ce2a385b593c85acf09cb03521f9e730dad2b2e6a5d02cc6f5b688ca94ce230",
             ),
         ];
         for (name, expected_hash) in expected {

@@ -6,21 +6,21 @@ Status aferido em 2026-12-01 na branch `rust`. “Parcial” significa que exist
 |---|---|---|
 | Utilitários DFe | Parcial/portado | Validações, chaves, hashes e helpers lexicais em `acbr-dfe::util`; a revisão detalha as diferenças de API em relação ao Pascal. |
 | NF-e 4.00: domínio/XML | Parcial | Tipos e serialização determinística para grupos selecionados. Pacote oficial de XSD fixado em `crates/acbr-dfe/tests/schemas/PL_010h_v1.03`; não cobre o MOC/XSD inteiro nem todas as variantes fiscais. |
-| XMLDSig | Parcial | C14N 1.0, SHA-1/RSA-SHA1 e X.509; certificado A1 alimenta assinatura e mTLS. Há verificação independente com SignedXml/.NET e xmlsec1 para a fixture de NF-e. |
+| XMLDSig | Parcial | C14N 1.0, SHA-1/RSA-SHA1 e X.509. O certificado A1 alimenta assinatura e mTLS. SignedXml/.NET e xmlsec1 verificam a NF-e de teste e o evento 110111. |
 | A1 PKCS#12 | Parcial | Importação em memória de `.pfx/.p12`, sem persistir chave/senha; valida erros e vínculo da chave. Não faz validação completa da cadeia ICP-Brasil, validade, revogação ou EKU/OIDs. |
 | SOAP 1.2/mTLS | Parcial | Endpoint HTTPS e ambiente explícitos, sem redirect; timeout e limite de resposta. Testes locais com certificado e servidor de teste, sem acesso externo. |
 | Autorização (`NFeAutorizacao4`) | Parcial | Monta chamada, assina NF-e e interpreta um subconjunto da resposta. Sem matriz de endpoint por UF, contingência ou homologação. |
 | Retorno de autorização (`NFeRetAutorizacao4`) | Parcial | Consulta de recibo e extração básica de status/protocolo. |
 | Consulta de protocolo (`NFeConsultaProtocolo4`) | Parcial | Consulta por chave e interpretação resumida de `retConsSitNFe/infProt`. |
 | Evento de cancelamento (`NFeRecepcaoEvento4`, 110111) | Parcial | Modelo valida chave, UF, CNPJ numérico/checksum e raiz, protocolo de 15 dígitos (P23 do evento 110111), data e justificativa; serializa e assina `infEvento`; parser extrai campos básicos de `retEnvEvento`. Corresponde ao recorte descrito no MOC 7.0, seção 5.9. CNPJ alfanumérico ainda não é suportado. |
-| Inutilização (`NFeInutilizacao4`) | Não implementada | A NT 2023.002 v1.02, publicada em 27/10/2026, anuncia eliminação dos serviços de inutilização. O cliente legado não oferece método que envie esse serviço. |
+| Inutilização (`NFeInutilizacao4`) | Pendente | A NT 2023.002 v1.02 prevê o desligamento em AC, BA e SP. A disponibilidade efetiva por autorizador e ambiente não foi verificada. |
 | Outros eventos (CC-e, manifestação, EPEC, RTC etc.) | Não implementados | Exigem modelos, regras, schemas e respostas próprios; não devem ser considerados cobertos pelo suporte ao cancelamento. |
-| XSD de eventos, validação total e homologação | Pendente | XSD testado apenas para fixture NF-e selecionada. Não há validação completa dos eventos nem chamada a ambiente SEFAZ. |
+| XSD de eventos, validação total e homologação | Parcial | Validação local cobre o detalhe, o evento assinado e o lote 110111 pelos esquemas oficiais. Os demais eventos, o esquema de retorno do cancelamento e a homologação seguem pendentes. |
 
 ## Comparação com o ACBr Pascal
 
 - O cancelamento foi mapeado pelo contrato do [MOC 7.0, seção 5.9 (nProt: 15 dígitos)](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=LrBx7WT9PuA%3D#page=105) e comparado com o fluxo Pascal [TACBrNFe.Cancelamento/EnviarEvento](https://github.com/frones/ACBr/blob/master/Fontes/ACBrDFe/ACBrNFe/ACBrNFe.pas). Esse código monta o evento 110111 com CNPJ, UF da chave, data, protocolo e justificativa; a crate exige esses dados explicitamente. A cópia trunk2 não está configurada como remote local, então não afirmamos equivalência linha a linha com uma revisão específica. A implementação Rust é só o evento 110111; não porta os demais métodos/eventos do ACBr.
-- Inutilização não foi portada devido à [NT 2023.002 v1.02](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=04BIflQt1aY%3D), que altera o contrato vigente e elimina os serviços. A unit Pascal de inutilização pode existir no histórico/fontes do ACBr por compatibilidade; isso não constitui disponibilidade atual no autorizador.
+- Inutilização permanece uma lacuna. A nota técnica especifica desligamento em AC, BA e SP, sem comprovar execução ou indisponibilidade geral do serviço. A disponibilidade deve ser apurada por autorizador e ambiente antes de definir a operação. [NT 2023.002 v1.02, seção 2.5](https://dfe-portal.svrs.rs.gov.br/NFE/DownloadArquivoEstatico/?sistema=NFE&tipoArquivo=3&nomeArquivo=NFe_NT2023.002_v1.02%20(Fim%20autoriza%C3%A7%C3%A3o%20ass%C3%ADncrona%20e%20inutiliza%C3%A7%C3%A3o).pdf).
 - A lista de serviços e endpoints é publicada no [Portal Nacional da NF-e](https://www.nfe.fazenda.gov.br/portal/WebServices.aspx?AspxAutoDetectCookieSupport=1) e varia por UF, autorizador, serviço e ambiente. A crate exige configuração explícita e não mantém catálogo embutido.
 
 ## Como reproduzir
@@ -38,7 +38,7 @@ Os testes de cancelamento usam apenas fixtures e servidor HTTPS em loopback. Nen
 ## Lacunas prioritárias
 
 1. Ampliar grupos e validações NF-e alinhados às notas técnicas/XSD vigentes, incluindo novos leiautes fiscais.
-2. Validar schema/assinatura do evento de cancelamento com fixture oficial independente e completar os modelos de resposta.
+2. Completar os modelos de resposta e validar `retEnvEvento` pelo XSD aplicável.
 3. Adicionar CC-e e outros eventos que sejam aplicáveis ao contribuinte, cada qual com contrato oficial, XSD e parser próprios.
 4. Criar catálogo versionado de endpoints por serviço/UF/ambiente, com atualização rastreável a fonte oficial.
 5. Desenvolver retries idempotentes e contingência; validar cadeia, validade e revogação do A1; homologar com certificados e documentos de teste autorizados pelo responsável.

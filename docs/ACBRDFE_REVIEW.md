@@ -7,8 +7,8 @@ Na revisão atual, `acbr-dfe` também inclui o recorte de domínio/XML NF-e 4.00
 - Leitura em memória de PKCS#12 A1 (`.pfx/.p12`) para identidade mTLS e para assinar NF-e; a senha é usada apenas durante a importação, não é retida e erros não mostram detalhes do segredo. O helper de arquivo limita o tamanho e rejeita symlinks detectados.
 - Cliente de transporte SOAP 1.2, mTLS, TLS mínimo 1.2, timeout limitado e redirecionamentos desativados para não encaminhar a identidade a outro host.
 - Operações de autorização de lote, retorno do recibo e consulta de protocolo, com payloads NF-e 4.00 e ações/namespaces dos WSDL publicados. O lote assíncrono limita-se a 50 notas; o síncrono exige exatamente uma. A chave privada A1 assina documentos antes da autorização.
-- Evento de cancelamento NF-e 110111: serializa e assina `infEvento`, verifica UF e chave, CNPJ emitente (admite matriz/filial com a mesma raiz de oito dígitos), protocolo, justificativa e data RFC3339, e extrai campos básicos de `retEnvEvento`. O teste de integração usa exclusivamente mTLS local.
-- Não há operação de inutilização: a NT 2023.002 v1.02 atualizou o contrato e o Portal Nacional descreve a eliminação do serviço; a crate não envia chamadas ao WSDL legado.
+- O evento de cancelamento NF-e 110111 assina `infEvento` e extrai campos básicos de `retEnvEvento`. A data e a justificativa seguem as restrições do XSD fixado. A saída da API pública passa pelos esquemas de detalhe, evento assinado e lote. Testes locais verificam a assinatura no SOAP transmitido por mTLS.
+- Inutilização segue pendente. O cronograma de desligamento na nota técnica limita o serviço em AC, BA e SP e não demonstra a disponibilidade efetiva por autorizador. [NT 2023.002 v1.02, seção 2.5](https://dfe-portal.svrs.rs.gov.br/NFE/DownloadArquivoEstatico/?sistema=NFE&tipoArquivo=3&nomeArquivo=NFe_NT2023.002_v1.02%20(Fim%20autoriza%C3%A7%C3%A3o%20ass%C3%ADncrona%20e%20inutiliza%C3%A7%C3%A3o).pdf).
 - Parsing de respostas SOAP em resultado estruturado: recibo, status/motivo resumidos, chave e protocolo sob `infProt`, ou SOAP Fault. O parser verifica o envelope SOAP 1.2, namespaces do leiaute, tamanho máximo e ambiente retornado; erros não incluem resposta bruta.
 - A seleção exige `SefazEnvironment` e URL HTTPS explícitos; o endpoint deve corresponder ao serviço, UF/autorizador e ambiente escolhidos pelo chamador. Redirecionamentos são desativados e nenhuma URL é implicitamente escolhida.
 - Testes usam identidade e senha fictícias. Cobrem importação PKCS#12, assinatura A1, XSD PL_010h v1.03, verificação XMLDSig independente e SOAP 1.2/mTLS em HTTPS local. Incluem cenários negativos; nenhuma conexão à SEFAZ ou nota real.
@@ -43,7 +43,7 @@ Os testes Rust exercitam chaves, dígitos, validações, hash CSRT/dados, XML le
 
 ### Evidência automatizada independente (2026-11-30)
 
-- XSD: pacote PL_010h_v1.03, proveniência e digests em crates/acbr-dfe/tests/schemas/PL_010h_v1.03/README.md; validação segura usa schema local, proíbe DTD/rede no XML de entrada e verifica rejeição negativa.
+- XSD da NF-e e do cancelamento 110111. Os pacotes fixados `PL_010h_v1.03` e `Evento_Canc_PL_v1.01` têm proveniência e SHA-256 registrados no diretório `crates/acbr-dfe/tests/schemas/`.
 - XMLDSig: verificação fora do código que assina: SignedXml.CheckSignature(cert, true) no Windows ou xmlsec1 --verify no Linux; o teste também altera o conteúdo assinado e espera rejeição.
 - SOAP/mTLS: servidor local requer certificado cliente e retorna fixture SOAP 1.2. Não há endpoint externo nos testes; certificados de fixture são exclusivos de teste.
 
