@@ -5,7 +5,7 @@
 - A versão do pacote é 1.01. O leiaute do evento e o do lote são 1.00. O [MOC 7.0, seção 5.9](https://moc.sped.fazenda.pr.gov.br/NFe_NFCe/NFe_NFCe/RecepcaoEventoCancelamento.html) identifica `envEventoCancNFe_v1.00.xsd` para o evento 110111.
 - Os seis arquivos formam o conjunto completo de dependências dos esquemas de entrada `e110111_v1.00.xsd` (`detEvento`), `eventoCancNFe_v1.00.xsd` (`evento`) e `envEventoCancNFe_v1.00.xsd` (`envEvento`).
 
-Execute `cargo test -p acbr-dfe cancellation_is_signed_and_processed_over_local_mtls`. O teste valida nos três XSD o XML enviado por `SefazClient::cancel` a um servidor local. Também verifica criptograficamente a assinatura no lote isolado e no SOAP recebido. A remoção de `KeyInfo` viola o XSD sem invalidar a assinatura, verificada com o certificado de teste fornecido à parte. Uma justificativa alterada mantém o XML válido no esquema e invalida a assinatura.
+Execute `cargo test -p acbr-dfe cancellation_is_signed_and_processed_over_local_mtls`. O teste valida nos três XSD o XML enviado por `SefazClient::cancel` a um servidor local. Também verifica criptograficamente a assinatura no lote isolado e no SOAP recebido. Um atributo extra em `X509Certificate` viola o XSD sem mudar o certificado ou a assinatura. O verificador recebe o certificado de teste à parte. Uma justificativa alterada mantém o XML válido no esquema e invalida a assinatura.
 
 A validação cobre a estrutura de entrada do evento e do lote, sem validar o XSD de retorno, regras fiscais dinâmicas ou cadeia do certificado. A homologação depende da SEFAZ.
 

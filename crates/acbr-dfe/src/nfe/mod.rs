@@ -1193,13 +1193,10 @@ pub(crate) mod tests {
         assert!(xml.contains(&format!("<Reference URI=\"#NFe{key}\">")));
         assert!(xml.contains(&format!("<DigestValue>{digest}</DigestValue>")));
         let tampered_xml = xml.replace("Produto de teste", "Produto adulterado");
-        let tampered_path = write_test_xml(&tampered_xml, "tampered");
-        let tampered_path_string = tampered_path.to_string_lossy().into_owned();
-        let rejected = run_independent_tool("verify-nfe-signature.ps1", &[&tampered_path_string]);
-        let _ = std::fs::remove_file(&tampered_path);
+        let (valid, output) = verify_test_signature(&tampered_xml, "infNFe", false);
         assert!(
-            !rejected.status.success(),
-            "independent verifier accepted a modified signed invoice"
+            !valid,
+            "independent verifier accepted a modified signed invoice: {output}"
         );
     }
 
@@ -1241,7 +1238,6 @@ pub(crate) mod tests {
     fn run_independent_tool(script: &str, args: &[&str]) -> std::process::Output {
         use std::process::Command;
         #[cfg(windows)]
-        #[cfg(windows)]
         let script_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("scripts")
@@ -1265,24 +1261,51 @@ pub(crate) mod tests {
                     .arg(xml)
                     .output()
                     .expect("xmllint is required; install libxml2-utils"),
-                "verify-nfe-signature.ps1" => Command::new("xmlsec1")
-                    .args([
-                        "--verify",
-                        "--insecure",
-                        "--id-attr:Id",
-                        "infNFe",
-                        "--pubkey-cert-der",
-                    ])
-                    .arg(
-                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                            .join("src/nfe/testdata/test-certificate.der"),
-                    )
-                    .arg(xml)
-                    .output()
-                    .expect("xmlsec1 is required to independently verify XMLDSig"),
                 _ => panic!("unknown independent verification script"),
             }
         }
+    }
+
+    #[cfg(feature = "std")]
+    pub(super) fn verify_test_signature(
+        xml: &str,
+        id_attr: &str,
+        use_external_cert: bool,
+    ) -> (bool, String) {
+        let path = write_test_xml(xml, "sig");
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cert_path = manifest.join("src/nfe/testdata/test-certificate.der");
+        #[cfg(windows)]
+        let output = {
+            let _ = id_attr;
+            let path_str = path.to_string_lossy().into_owned();
+            let cert_str = cert_path.to_string_lossy().into_owned();
+            if use_external_cert {
+                run_independent_tool("verify-nfe-signature.ps1", &[&path_str, &cert_str])
+            } else {
+                run_independent_tool("verify-nfe-signature.ps1", &[&path_str])
+            }
+        };
+        #[cfg(not(windows))]
+        let output = {
+            let _ = use_external_cert;
+            std::process::Command::new("xmlsec1")
+                .args(["--verify", "--insecure", "--id-attr:Id", id_attr])
+                .arg("--pubkey-cert-der")
+                .arg(cert_path)
+                .arg(&path)
+                .output()
+                .expect("xmlsec1 is required to independently verify XMLDSig")
+        };
+        let _ = std::fs::remove_file(path);
+        (
+            output.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
     }
 
     #[cfg(feature = "std")]
@@ -1407,14 +1430,10 @@ pub(crate) mod tests {
         )
         .unwrap();
         let xml = valid_invoice().to_xml_signed_with_a1(&identity).unwrap();
-        let path = write_test_xml(&xml, "signed");
-        let path_string = path.to_string_lossy().into_owned();
-        let result = run_independent_tool("verify-nfe-signature.ps1", &[&path_string]);
-        let _ = std::fs::remove_file(&path);
+        let (valid, output) = verify_test_signature(&xml, "infNFe", false);
         assert!(
-            result.status.success(),
-            "independent XMLDSig verifier rejected NF-e signature: {}",
-            String::from_utf8_lossy(&result.stderr)
+            valid,
+            "independent XMLDSig verifier rejected NF-e signature: {output}"
         );
     }
     #[test]

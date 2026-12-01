@@ -811,43 +811,7 @@ pub(crate) mod tests {
     const TEST_PASSWORD: &str = "fixture-password";
 
     fn independent_event_signature_check(xml: &str) -> (bool, String) {
-        use std::{
-            process::Command,
-            sync::atomic::{AtomicUsize, Ordering},
-        };
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "acbr-dfe-event-{}-{}.xml",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::write(&path, xml).unwrap();
-        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        #[cfg(windows)]
-        let result = Command::new("powershell.exe")
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
-            .arg(manifest.join("tests/scripts/verify-nfe-signature.ps1"))
-            .arg(&path)
-            .arg(manifest.join("src/nfe/testdata/test-certificate.der"))
-            .output()
-            .expect("PowerShell is required for independent XMLDSig verification");
-        #[cfg(not(windows))]
-        let result = Command::new("xmlsec1")
-            .args(["--verify", "--insecure", "--id-attr:Id", "infEvento"])
-            .arg("--pubkey-cert-der")
-            .arg(manifest.join("src/nfe/testdata/test-certificate.der"))
-            .arg(&path)
-            .output()
-            .expect("xmlsec1 is required; install xmlsec1");
-        let _ = std::fs::remove_file(path);
-        (
-            result.status.success(),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            ),
-        )
+        super::super::tests::verify_test_signature(xml, "infEvento", true)
     }
     #[test]
     fn loads_a1_and_hides_password_errors() {
@@ -1305,20 +1269,25 @@ pub(crate) mod tests {
             assert!(valid, "independent verifier: {output}");
         }
 
-        // KeyInfo is required by the NF-e signature schema but outside the
-        // signed data. Supply the fixture certificate directly to the verifier.
-        let signature = event.last_element_child().unwrap();
-        let key_info = signature.last_element_child().unwrap();
-        assert!(key_info.has_tag_name(("http://www.w3.org/2000/09/xmldsig#", "KeyInfo")));
-        let signed_without_key_info = batch_xml.replacen(&soap_request[key_info.range()], "", 1);
-        let result = validate_xsd(&signed_without_key_info, BATCH_XSD);
-        assert!(!result.status.success(), "XSD accepted a missing KeyInfo");
+        // X509Certificate is outside SignedInfo and the signed infEvento.
+        // An extra attribute violates the schema without changing the key or digest.
+        let invalid_signature_structure = batch_xml.replacen(
+            "<X509Certificate>",
+            "<X509Certificate unexpected=\"true\">",
+            1,
+        );
+        assert_ne!(invalid_signature_structure, batch_xml);
+        let result = validate_xsd(&invalid_signature_structure, BATCH_XSD);
         assert!(
-            String::from_utf8_lossy(&result.stderr).contains("KeyInfo"),
-            "expected a schema error for KeyInfo: {}",
+            !result.status.success(),
+            "XSD accepted an unexpected attribute"
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("unexpected"),
+            "expected a schema error for the extra attribute: {}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let (valid, output) = independent_event_signature_check(&signed_without_key_info);
+        let (valid, output) = independent_event_signature_check(&invalid_signature_structure);
         assert!(valid, "cryptographic signature changed: {output}");
 
         let tampered_xml = batch_xml.replace(
