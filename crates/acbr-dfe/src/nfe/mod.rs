@@ -37,6 +37,8 @@ pub enum NfeError {
     SefazClientConfiguration,
     SefazTransport,
     SefazResponseTooLarge,
+    InvalidSefazResponse,
+    SefazEnvironmentMismatch,
 }
 
 impl core::fmt::Display for NfeError {
@@ -69,6 +71,10 @@ impl core::fmt::Display for NfeError {
             }
             Self::SefazTransport => f.write_str("falha de transporte SOAP para a SEFAZ"),
             Self::SefazResponseTooLarge => f.write_str("resposta SOAP excede o limite permitido"),
+            Self::InvalidSefazResponse => f.write_str("resposta SOAP NF-e inválida"),
+            Self::SefazEnvironmentMismatch => {
+                f.write_str("ambiente informado pela SEFAZ diverge do ambiente configurado")
+            }
         }
     }
 }
@@ -863,6 +869,11 @@ impl Nfe {
     ) -> Result<String, NfeError> {
         signature::sign_nfe(self, private_key_pem, certificate_der)
     }
+    /// Assina usando a chave e o certificado mantidos em memória por `A1Identity`.
+    #[cfg(feature = "std")]
+    pub fn to_xml_signed_with_a1(&self, identity: &sefaz::A1Identity) -> Result<String, NfeError> {
+        identity.sign_nfe(self)
+    }
 }
 
 fn valid_iso_date(value: &str) -> bool {
@@ -1181,5 +1192,50 @@ mod tests {
         let digest = STANDARD.encode(sha1::Sha1::digest(inf_c14n));
         assert!(xml.contains(&format!("<Reference URI=\"#NFe{key}\">")));
         assert!(xml.contains(&format!("<DigestValue>{digest}</DigestValue>")));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn signs_invoice_directly_from_pkcs12_identity() {
+        let identity = sefaz::A1Identity::from_pkcs12_der(
+            include_bytes!("testdata/test-identity.p12"),
+            "fixture-password",
+        )
+        .unwrap();
+        let xml = valid_invoice().to_xml_signed_with_a1(&identity).unwrap();
+        let pem_xml = valid_invoice()
+            .to_xml_signed(
+                include_str!("testdata/test-private-key.pem"),
+                include_bytes!("testdata/test-certificate.der"),
+            )
+            .unwrap();
+        assert_eq!(xml, pem_xml);
+        assert!(xml.contains("<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"));
+        assert!(xml.contains("<X509Certificate>"));
+        assert!(xml.ends_with("</Signature></NFe>"));
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn refuses_to_authorize_an_invoice_in_a_different_environment_without_network() {
+        let identity = sefaz::A1Identity::from_pkcs12_der(
+            include_bytes!("testdata/test-identity.p12"),
+            "fixture-password",
+        )
+        .unwrap();
+        let client = sefaz::SefazClient::new(
+            sefaz::SefazEndpoint::new(
+                sefaz::SefazEnvironment::Production,
+                "https://example.invalid/nfe",
+            )
+            .unwrap(),
+            identity,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(
+            client.authorize("1", true, &[valid_invoice()]),
+            Err(NfeError::SefazEnvironmentMismatch)
+        );
     }
 }

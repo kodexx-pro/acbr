@@ -3,22 +3,14 @@
 
 use alloc::{format, string::String, vec::Vec};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use rsa::{
-    pkcs1::DecodeRsaPrivateKey,
-    pkcs1v15::SigningKey,
-    pkcs8::DecodePrivateKey,
-    pkcs8::DecodePublicKey,
-    signature::{SignatureEncoding, Signer},
-    traits::PublicKeyParts,
-    PrivateKey, PublicKey,
+use openssl::{
+    hash::MessageDigest,
+    pkey::{PKey, PKeyRef, Private},
+    sign::Signer,
+    x509::X509,
 };
 use sha1::{Digest, Sha1};
-use sha1_sign::Sha1 as RsaSha1;
 use ua_cryptography_xml_c14n::{canonicalize, roxmltree::Document, Algorithm};
-use x509_cert::{
-    der::{Decode, Encode},
-    Certificate,
-};
 
 use super::{Nfe, NfeError, NFE_NAMESPACE};
 
@@ -39,31 +31,26 @@ pub fn canonicalize_xml(xml: &str) -> Result<Vec<u8>, NfeError> {
     ))
 }
 
-fn private_key(pem: &str) -> Result<PrivateKey, NfeError> {
-    PrivateKey::from_pkcs8_pem(pem)
-        .or_else(|_| PrivateKey::from_pkcs1_pem(pem))
-        .map_err(|_| NfeError::InvalidPrivateKey)
-}
-
 pub(super) fn sign_nfe(
     nfe: &Nfe,
     private_key_pem: &str,
     certificate_der: &[u8],
 ) -> Result<String, NfeError> {
-    let key = private_key(private_key_pem)?;
-    let certificate =
-        Certificate::from_der(certificate_der).map_err(|_| NfeError::InvalidCertificate)?;
-    let certificate_spki = certificate
-        .tbs_certificate
-        .subject_public_key_info
-        .to_der()
+    let key = PKey::private_key_from_pem(private_key_pem.as_bytes())
+        .map_err(|_| NfeError::InvalidPrivateKey)?;
+    sign_nfe_with_key(nfe, &key, certificate_der)
+}
+
+pub(super) fn sign_nfe_with_key(
+    nfe: &Nfe,
+    key: &PKeyRef<Private>,
+    certificate_der: &[u8],
+) -> Result<String, NfeError> {
+    let certificate = X509::from_der(certificate_der).map_err(|_| NfeError::InvalidCertificate)?;
+    let certificate_key = certificate
+        .public_key()
         .map_err(|_| NfeError::InvalidCertificate)?;
-    let certificate_key = PublicKey::from_public_key_der(&certificate_spki)
-        .map_err(|_| NfeError::InvalidCertificate)?;
-    let signing_public_key = PublicKey::from(&key);
-    if certificate_key.n() != signing_public_key.n()
-        || certificate_key.e() != signing_public_key.e()
-    {
+    if !key.public_eq(&certificate_key) {
         return Err(NfeError::CertificateKeyMismatch);
     }
 
@@ -86,8 +73,16 @@ pub(super) fn sign_nfe(
         "<SignedInfo xmlns=\"{DSIG_NAMESPACE}\"><CanonicalizationMethod Algorithm=\"{C14N_URI}\"></CanonicalizationMethod><SignatureMethod Algorithm=\"{RSA_SHA1_URI}\"></SignatureMethod><Reference URI=\"#NFe{id}\"><Transforms><Transform Algorithm=\"{ENVELOPED_URI}\"></Transform><Transform Algorithm=\"{C14N_URI}\"></Transform></Transforms><DigestMethod Algorithm=\"{SHA1_URI}\"></DigestMethod><DigestValue>{digest}</DigestValue></Reference></SignedInfo>"
     );
     let canonical_signed_info = canonicalize_xml(&signed_info)?;
-    let signature = SigningKey::<RsaSha1>::new(key).sign(&canonical_signed_info);
-    let signature_value = STANDARD.encode(signature.to_bytes());
+    let mut signer =
+        Signer::new(MessageDigest::sha1(), key).map_err(|_| NfeError::SignatureFailure)?;
+    signer
+        .update(&canonical_signed_info)
+        .map_err(|_| NfeError::SignatureFailure)?;
+    let signature_value = STANDARD.encode(
+        signer
+            .sign_to_vec()
+            .map_err(|_| NfeError::SignatureFailure)?,
+    );
     let certificate_value = STANDARD.encode(certificate_der);
     let signature_xml = format!(
         "<Signature xmlns=\"{DSIG_NAMESPACE}\">{signed_info}<SignatureValue>{signature_value}</SignatureValue><KeyInfo><X509Data><X509Certificate>{certificate_value}</X509Certificate></X509Data></KeyInfo></Signature>"

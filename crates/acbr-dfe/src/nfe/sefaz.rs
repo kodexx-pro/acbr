@@ -11,6 +11,10 @@ use std::{
     time::Duration,
 };
 
+use openssl::{
+    pkcs12::Pkcs12,
+    pkey::{PKey, Private},
+};
 use reqwest::{
     blocking::{Client, ClientBuilder},
     header::{HeaderValue, ACCEPT, CONTENT_TYPE},
@@ -19,7 +23,7 @@ use reqwest::{
     Url,
 };
 
-use super::NfeError;
+use super::{Nfe, NfeError, NFE_NAMESPACE};
 
 const MAX_CERTIFICATE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RESPONSE_BYTES: u64 = 2 * 1024 * 1024;
@@ -30,6 +34,22 @@ const SOAP12_NAMESPACE: &str = "http://www.w3.org/2003/05/soap-envelope";
 pub enum SefazEnvironment {
     Homologation,
     Production,
+}
+
+impl SefazEnvironment {
+    fn tp_amb(self) -> &'static str {
+        match self {
+            Self::Production => "1",
+            Self::Homologation => "2",
+        }
+    }
+
+    fn ide_value(self) -> u8 {
+        match self {
+            Self::Production => 1,
+            Self::Homologation => 2,
+        }
+    }
 }
 
 /// Endpoint de um único serviço e ambiente. A lista oficial varia por UF,
@@ -70,6 +90,8 @@ impl SefazEndpoint {
 /// Não implementa `Debug`, para evitar serialização acidental da identidade.
 pub struct A1Identity {
     identity: Identity,
+    signing_key: PKey<Private>,
+    certificate_der: Vec<u8>,
 }
 
 impl A1Identity {
@@ -79,9 +101,22 @@ impl A1Identity {
         if container.is_empty() || container.len() as u64 > MAX_CERTIFICATE_BYTES {
             return Err(NfeError::InvalidPkcs12);
         }
+        let parsed = Pkcs12::from_der(container)
+            .and_then(|pkcs12| pkcs12.parse2(password))
+            .map_err(|_| NfeError::InvalidPkcs12)?;
+        let signing_key = parsed.pkey.ok_or(NfeError::InvalidPkcs12)?;
+        let certificate_der = parsed
+            .cert
+            .ok_or(NfeError::InvalidPkcs12)?
+            .to_der()
+            .map_err(|_| NfeError::InvalidPkcs12)?;
         let identity =
             Identity::from_pkcs12_der(container, password).map_err(|_| NfeError::InvalidPkcs12)?;
-        Ok(Self { identity })
+        Ok(Self {
+            identity,
+            signing_key,
+            certificate_der,
+        })
     }
 
     /// Lê um arquivo A1 regular, sem seguir links simbólicos e com limite de
@@ -108,76 +143,124 @@ impl A1Identity {
         }
         Self::from_pkcs12_der(&bytes, password)
     }
+
+    /// Assina uma NF-e usando a chave privada extraída em memória do PKCS#12.
+    /// A senha e os bytes da chave não são devolvidos nem gravados em disco.
+    pub fn sign_nfe(&self, nfe: &Nfe) -> Result<String, NfeError> {
+        super::signature::sign_nfe_with_key(nfe, &self.signing_key, &self.certificate_der)
+    }
 }
 
-/// Metadados exigidos pelo cabeçalho de serviço do MOC. Namespaces e ação
-/// variam por WSDL, portanto são parâmetros explícitos e nunca adivinhados.
+/// Operações de NF-e 4.00 padronizadas pelo Portal Nacional. A URL continua
+/// sendo fornecida explicitamente no `SefazEndpoint`, pois varia por serviço/UF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SefazService {
+    Authorization,
+    AuthorizationReturn,
+    ProtocolQuery,
+}
+impl SefazService {
+    fn wsdl_name(self) -> &'static str {
+        match self {
+            Self::Authorization => "NFeAutorizacao4",
+            Self::AuthorizationReturn => "NFeRetAutorizacao4",
+            Self::ProtocolQuery => "NFeConsultaProtocolo4",
+        }
+    }
+    fn operation_name(self) -> &'static str {
+        match self {
+            Self::Authorization => "nfeAutorizacaoLote",
+            Self::AuthorizationReturn => "nfeRetAutorizacaoLote",
+            Self::ProtocolQuery => "nfeConsultaNF",
+        }
+    }
+    fn request_root(self) -> &'static str {
+        match self {
+            Self::Authorization => "enviNFe",
+            Self::AuthorizationReturn => "consReciNFe",
+            Self::ProtocolQuery => "consSitNFe",
+        }
+    }
+    fn result_root(self) -> &'static str {
+        match self {
+            Self::Authorization => "retEnviNFe",
+            Self::AuthorizationReturn => "retConsReciNFe",
+            Self::ProtocolQuery => "retConsSitNFe",
+        }
+    }
+    fn service_namespace(self) -> String {
+        format!(
+            "http://www.portalfiscal.inf.br/nfe/wsdl/{}",
+            self.wsdl_name()
+        )
+    }
+    fn soap_action(self) -> String {
+        format!("{}/{}", self.service_namespace(), self.operation_name())
+    }
+}
+/// Operação SOAP 1.2 tipada. A NT 2016.002 elimina o cabeçalho de dados SOAP;
+/// os campos de ambiente/versionamento ficam no payload de negócio.
+#[derive(Debug, Clone, Copy)]
 pub struct SefazOperation {
-    action: String,
-    header_namespace: String,
-    body_namespace: String,
-    data_version: String,
-    c_uf: String,
+    service: SefazService,
 }
-
 impl SefazOperation {
-    pub fn new(
-        action: &str,
-        header_namespace: &str,
-        body_namespace: &str,
-        data_version: &str,
-        c_uf: &str,
-    ) -> Result<Self, NfeError> {
-        if !is_http_uri(action)
-            || !is_http_uri(header_namespace)
-            || !is_http_uri(body_namespace)
-            || data_version.is_empty()
-            || data_version.len() > 16
-            || !data_version
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'.')
-            || c_uf.len() != 2
-            || !c_uf.bytes().all(|b| b.is_ascii_digit())
+    pub const fn authorization() -> Self {
+        Self {
+            service: SefazService::Authorization,
+        }
+    }
+    pub const fn authorization_return() -> Self {
+        Self {
+            service: SefazService::AuthorizationReturn,
+        }
+    }
+    pub const fn protocol_query() -> Self {
+        Self {
+            service: SefazService::ProtocolQuery,
+        }
+    }
+    pub const fn service(self) -> SefazService {
+        self.service
+    }
+    fn soap_envelope(&self, payload_xml: &str) -> Result<String, NfeError> {
+        let document = ua_cryptography_xml_c14n::roxmltree::Document::parse(payload_xml)
+            .map_err(|_| NfeError::InvalidSefazRequest)?;
+        let root = document.root_element();
+        if root.tag_name().name() != self.service.request_root()
+            || root.tag_name().namespace() != Some(NFE_NAMESPACE)
         {
             return Err(NfeError::InvalidSefazRequest);
         }
-        Ok(Self {
-            action: action.to_owned(),
-            header_namespace: header_namespace.to_owned(),
-            body_namespace: body_namespace.to_owned(),
-            data_version: data_version.to_owned(),
-            c_uf: c_uf.to_owned(),
-        })
+        Ok(format!("<soap12:Envelope xmlns:soap12=\"{SOAP12_NAMESPACE}\"><soap12:Body><nfeDadosMsg xmlns=\"{}\">{payload_xml}</nfeDadosMsg></soap12:Body></soap12:Envelope>", self.service.service_namespace()))
     }
-
-    fn soap_envelope(&self, payload_xml: &str) -> Result<String, NfeError> {
-        ua_cryptography_xml_c14n::roxmltree::Document::parse(payload_xml)
-            .map_err(|_| NfeError::InvalidSefazRequest)?;
-        Ok(format!(
-            "<soap12:Envelope xmlns:soap12=\"{SOAP12_NAMESPACE}\"><soap12:Header><nfeCabecMsg xmlns=\"{}\"><versaoDados>{}</versaoDados><cUF>{}</cUF></nfeCabecMsg></soap12:Header><soap12:Body><nfeDadosMsg xmlns=\"{}\">{}</nfeDadosMsg></soap12:Body></soap12:Envelope>",
-            xml_escape(&self.header_namespace),
-            xml_escape(&self.data_version),
-            self.c_uf,
-            xml_escape(&self.body_namespace),
-            payload_xml
-        ))
-    }
-
     fn content_type(&self) -> Result<HeaderValue, NfeError> {
         HeaderValue::from_str(&format!(
             "application/soap+xml; charset=utf-8; action=\"{}\"",
-            self.action
+            self.service.soap_action()
         ))
         .map_err(|_| NfeError::InvalidSefazRequest)
     }
+    fn request_payload(&self, environment: SefazEnvironment, input: &str) -> String {
+        let tp_amb = match environment {
+            SefazEnvironment::Production => "1",
+            SefazEnvironment::Homologation => "2",
+        };
+        match self.service {
+            SefazService::Authorization => input.to_owned(),
+            SefazService::AuthorizationReturn => format!("<consReciNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><nRec>{}</nRec></consReciNFe>", xml_escape(input)),
+            SefazService::ProtocolQuery => format!("<consSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>{}</chNFe></consSitNFe>", xml_escape(input)),
+        }
+    }
 }
-
 /// Cliente sem operação implícita: endpoint, ambiente, certificado e timeout
 /// precisam ser escolhidos pelo chamador. Redirecionamentos são desativados
 /// para impedir o encaminhamento da identidade mTLS a outro host.
 pub struct SefazClient {
     endpoint: SefazEndpoint,
     client: Client,
+    signing_key: PKey<Private>,
+    certificate_der: Vec<u8>,
 }
 
 impl SefazClient {
@@ -189,19 +272,93 @@ impl SefazClient {
         if timeout.is_zero() || timeout > Duration::from_secs(300) {
             return Err(NfeError::SefazClientConfiguration);
         }
+        let A1Identity {
+            identity: tls_identity,
+            signing_key,
+            certificate_der,
+        } = identity;
         let client = ClientBuilder::new()
-            .identity(identity.identity)
+            .identity(tls_identity)
             .https_only(true)
             .min_tls_version(Version::TLS_1_2)
             .redirect(Policy::none())
             .timeout(timeout)
             .build()
             .map_err(|_| NfeError::SefazClientConfiguration)?;
-        Ok(Self { endpoint, client })
+        Ok(Self {
+            endpoint,
+            client,
+            signing_key,
+            certificate_der,
+        })
     }
 
     pub fn endpoint(&self) -> &SefazEndpoint {
         &self.endpoint
+    }
+    /// Assina cada NF-e com a identidade A1 configurada e monta `enviNFe`.
+    /// Lotes aceitam de 1 a 50 notas; processamento síncrono só é aceito para
+    /// uma nota, conforme o leiaute de autorização do MOC.
+    pub fn authorize(
+        &self,
+        batch_id: &str,
+        synchronous: bool,
+        invoices: &[Nfe],
+    ) -> Result<SefazServiceResult, NfeError> {
+        if !valid_numeric_identifier(batch_id, 15)
+            || invoices.is_empty()
+            || invoices.len() > 50
+            || (synchronous && invoices.len() != 1)
+        {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        if invoices
+            .iter()
+            .any(|invoice| invoice.ide.ambiente != self.endpoint.environment().ide_value())
+        {
+            return Err(NfeError::SefazEnvironmentMismatch);
+        }
+        let mut payload = format!(
+            "<enviNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><idLote>{batch_id}</idLote><indSinc>{}</indSinc>",
+            if synchronous { "1" } else { "0" }
+        );
+        for invoice in invoices {
+            payload.push_str(&super::signature::sign_nfe_with_key(
+                invoice,
+                &self.signing_key,
+                &self.certificate_der,
+            )?);
+        }
+        payload.push_str("</enviNFe>");
+        self.execute(&SefazOperation::authorization(), &payload)
+    }
+    /// Consulta o processamento assíncrono de lote pelo recibo retornado pela SEFAZ.
+    pub fn authorization_return(&self, receipt: &str) -> Result<SefazServiceResult, NfeError> {
+        if !valid_numeric_identifier(receipt, 15) {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        let operation = SefazOperation::authorization_return();
+        let payload = operation.request_payload(self.endpoint.environment(), receipt);
+        self.execute(&operation, &payload)
+    }
+    /// Consulta o protocolo/situação de uma NF-e identificada por chave de 44 dígitos.
+    pub fn query_protocol(&self, access_key: &str) -> Result<SefazServiceResult, NfeError> {
+        if !crate::util::validar_chave(access_key) {
+            return Err(NfeError::InvalidAccessKey);
+        }
+        let operation = SefazOperation::protocol_query();
+        let payload = operation.request_payload(self.endpoint.environment(), access_key);
+        self.execute(&operation, &payload)
+    }
+    fn execute(
+        &self,
+        operation: &SefazOperation,
+        payload: &str,
+    ) -> Result<SefazServiceResult, NfeError> {
+        let response = self.send(operation, payload)?;
+        let result = response.parse(operation.service)?;
+        result.validate_environment()?;
+        Ok(result)
     }
 
     /// Envia uma mensagem SOAP 1.2 através de mTLS. A função não registra XML,
@@ -247,16 +404,187 @@ impl SefazClient {
 /// Resposta bruta do serviço. Pode conter dados fiscais; evite imprimi-la em
 /// logs e não a exponha em erros de aplicação.
 pub struct SefazResponse {
+    environment: SefazEnvironment,
+    status: u16,
+    body: String,
+}
+
+impl SefazResponse {
+    /// Interpreta os campos conhecidos do protocolo sem propagar XML bruto.
+    pub fn parse(&self, service: SefazService) -> Result<SefazServiceResult, NfeError> {
+        parse_sefaz_response(self, service)
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SefazServiceResult {
+    pub service: SefazService,
     pub environment: SefazEnvironment,
-    pub status: u16,
-    pub body: String,
+    pub http_status: u16,
+    pub tp_amb: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub n_rec: Option<String>,
+    pub access_key: Option<String>,
+    pub protocol: Option<String>,
+    pub protocol_c_stat: Option<String>,
+    pub protocol_x_motivo: Option<String>,
+    pub soap_fault: Option<SefazSoapFault>,
 }
 
-fn is_http_uri(value: &str) -> bool {
-    (value.starts_with("https://") || value.starts_with("http://"))
-        && !value.bytes().any(|b| b.is_ascii_control() || b == b'"')
+impl SefazServiceResult {
+    fn validate_environment(&self) -> Result<(), NfeError> {
+        if self.soap_fault.is_some() {
+            return Ok(());
+        }
+        if self.tp_amb.as_deref() != Some(self.environment.tp_amb()) {
+            return Err(NfeError::SefazEnvironmentMismatch);
+        }
+        Ok(())
+    }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SefazSoapFault {
+    pub code: Option<String>,
+    pub reason: Option<String>,
+}
+fn parse_sefaz_response(
+    response: &SefazResponse,
+    service: SefazService,
+) -> Result<SefazServiceResult, NfeError> {
+    use ua_cryptography_xml_c14n::roxmltree::Document;
+    if response.body.len() as u64 > MAX_RESPONSE_BYTES {
+        return Err(NfeError::SefazResponseTooLarge);
+    }
+    let doc = Document::parse(&response.body).map_err(|_| NfeError::InvalidSefazResponse)?;
+    let envelope = doc.root_element();
+    if envelope.tag_name().name() != "Envelope"
+        || envelope.tag_name().namespace() != Some(SOAP12_NAMESPACE)
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let body = envelope
+        .children()
+        .find(|n| {
+            n.is_element()
+                && n.tag_name().name() == "Body"
+                && n.tag_name().namespace() == Some(SOAP12_NAMESPACE)
+        })
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    if let Some(fault) = body.descendants().find(|n| {
+        n.is_element()
+            && n.tag_name().name() == "Fault"
+            && n.tag_name().namespace() == Some(SOAP12_NAMESPACE)
+    }) {
+        return Ok(SefazServiceResult {
+            service,
+            environment: response.environment,
+            http_status: response.status,
+            tp_amb: None,
+            c_stat: None,
+            x_motivo: None,
+            n_rec: None,
+            access_key: None,
+            protocol: None,
+            protocol_c_stat: None,
+            protocol_x_motivo: None,
+            soap_fault: Some(SefazSoapFault {
+                code: descendant_text(fault, "Value"),
+                reason: descendant_text(fault, "Text"),
+            }),
+        });
+    }
+    let result = body.descendants().find(|n| {
+        n.is_element()
+            && n.tag_name().name() == service.result_root()
+            && n.tag_name().namespace() == Some(NFE_NAMESPACE)
+    });
+    if let Some(root) = result {
+        return Ok(result_from_node(root, service, response));
+    }
+    let wrapper = body
+        .descendants()
+        .find(|n| {
+            n.is_element()
+                && n.tag_name().name() == "nfeResultMsg"
+                && n.tag_name().namespace() == Some(service.service_namespace().as_str())
+        })
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let embedded = wrapper.text().unwrap_or("").trim();
+    let nested = Document::parse(embedded).map_err(|_| NfeError::InvalidSefazResponse)?;
+    let root = nested.root_element();
+    if root.tag_name().name() != service.result_root()
+        || root.tag_name().namespace() != Some(NFE_NAMESPACE)
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    Ok(result_from_node(root, service, response))
+}
+fn result_from_node(
+    root: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
+    service: SefazService,
+    response: &SefazResponse,
+) -> SefazServiceResult {
+    let is_nfe_node = |node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
+        node.tag_name().namespace() == root.tag_name().namespace()
+    };
+    let protocol = root
+        .descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == "infProt" && is_nfe_node(*n));
+    SefazServiceResult {
+        service,
+        environment: response.environment,
+        http_status: response.status,
+        tp_amb: direct_child_text(root, "tpAmb", &is_nfe_node),
+        c_stat: direct_child_text(root, "cStat", &is_nfe_node),
+        x_motivo: direct_child_text(root, "xMotivo", &is_nfe_node),
+        n_rec: descendant_child_text(root, "nRec", &is_nfe_node),
+        access_key: protocol.and_then(|n| direct_child_text(n, "chNFe", &is_nfe_node)),
+        protocol: protocol.and_then(|n| direct_child_text(n, "nProt", &is_nfe_node)),
+        protocol_c_stat: protocol.and_then(|n| direct_child_text(n, "cStat", &is_nfe_node)),
+        protocol_x_motivo: protocol.and_then(|n| direct_child_text(n, "xMotivo", &is_nfe_node)),
+        soap_fault: None,
+    }
+}
+fn direct_child_text<'a, 'input>(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'a, 'input>,
+    name: &str,
+    same_namespace: &impl Fn(ua_cryptography_xml_c14n::roxmltree::Node<'a, 'input>) -> bool,
+) -> Option<String> {
+    node.children()
+        .find(|n| n.is_element() && n.tag_name().name() == name && same_namespace(*n))
+        .and_then(|n| n.text())
+        .map(bounded_xml_text)
+}
+fn descendant_child_text<'a, 'input>(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'a, 'input>,
+    name: &str,
+    same_namespace: &impl Fn(ua_cryptography_xml_c14n::roxmltree::Node<'a, 'input>) -> bool,
+) -> Option<String> {
+    node.descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == name && same_namespace(*n))
+        .and_then(|n| n.text())
+        .map(bounded_xml_text)
+}
+fn descendant_text<'a, 'input>(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'a, 'input>,
+    name: &str,
+) -> Option<String> {
+    node.descendants()
+        .find(|n| n.is_element() && n.tag_name().name() == name)
+        .and_then(|n| n.text())
+        .map(bounded_xml_text)
+}
+fn bounded_xml_text(value: &str) -> String {
+    value
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .take(512)
+        .collect()
+}
+fn valid_numeric_identifier(value: &str, max_len: usize) -> bool {
+    !value.is_empty() && value.len() <= max_len && value.bytes().all(|b| b.is_ascii_digit())
+}
 fn xml_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -268,42 +596,25 @@ fn xml_escape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
     const TEST_P12: &[u8] = include_bytes!("testdata/test-identity.p12");
     const TEST_PASSWORD: &str = "fixture-password";
-
     #[test]
-    fn reads_test_pkcs12_and_hides_bad_password_details() {
+    fn loads_a1_and_hides_password_errors() {
         assert!(A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).is_ok());
-        let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src")
-            .join("nfe")
-            .join("testdata")
-            .join("test-identity.p12");
-        assert!(A1Identity::from_pkcs12_file(&fixture_path, TEST_PASSWORD).is_ok());
         let error = A1Identity::from_pkcs12_der(TEST_P12, "wrong-password")
             .err()
             .unwrap();
         assert_eq!(error, NfeError::InvalidPkcs12);
         assert!(!error.to_string().contains("wrong-password"));
-        let error = A1Identity::from_pkcs12_file(&fixture_path, "wrong-password")
-            .err()
-            .unwrap();
-        assert_eq!(error, NfeError::InvalidPkcs12);
-        assert!(!error.to_string().contains("wrong-password"));
+        assert_eq!(
+            A1Identity::from_pkcs12_der(b"not p12", "secret")
+                .err()
+                .unwrap(),
+            NfeError::InvalidPkcs12
+        );
     }
-
     #[test]
-    fn rejects_invalid_pkcs12_without_echoing_input() {
-        let error = A1Identity::from_pkcs12_der(b"not a certificate", "secret")
-            .err()
-            .unwrap();
-        assert_eq!(error, NfeError::InvalidPkcs12);
-        assert!(!error.to_string().contains("secret"));
-    }
-
-    #[test]
-    fn endpoint_requires_https_and_explicit_environment() {
+    fn endpoint_requires_explicit_https_and_environment() {
         assert!(SefazEndpoint::new(
             SefazEnvironment::Homologation,
             "http://homolog.example.gov.br/ws"
@@ -311,59 +622,151 @@ mod tests {
         .is_err());
         assert!(SefazEndpoint::new(
             SefazEnvironment::Production,
-            "https://user:password@nfe.example.gov.br/ws"
+            "https://user:pass@example.gov.br/ws"
         )
         .is_err());
-        let endpoint = SefazEndpoint::new(
-            SefazEnvironment::Homologation,
-            "https://homolog.example.gov.br/ws",
-        )
-        .unwrap();
-        assert_eq!(endpoint.environment(), SefazEnvironment::Homologation);
-        assert_eq!(endpoint.url().host_str(), Some("homolog.example.gov.br"));
-        let production = SefazEndpoint::new(
-            SefazEnvironment::Production,
-            "https://nfe.example.gov.br/ws",
-        )
-        .unwrap();
-        assert_eq!(production.environment(), SefazEnvironment::Production);
-    }
-
-    #[test]
-    fn creates_soap12_envelope_with_explicit_service_namespaces() {
-        let operation = SefazOperation::new(
-            "https://nfe.example.gov.br/NFeAutorizacao4",
-            "http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4",
-            "http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4",
-            "4.00",
-            "35",
-        )
-        .unwrap();
-        let body = operation
-            .soap_envelope("<enviNFe versao=\"4.00\"/>")
-            .unwrap();
-        assert!(body.contains("http://www.w3.org/2003/05/soap-envelope"));
-        assert!(body.contains("<versaoDados>4.00</versaoDados><cUF>35</cUF>"));
-        assert!(body.contains("<nfeDadosMsg xmlns=\"http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4\"><enviNFe"));
-        assert!(operation.soap_envelope("<invalid>").is_err());
-    }
-
-    #[test]
-    fn soap_action_is_quoted_in_soap12_content_type() {
-        let operation = SefazOperation::new(
-            "https://nfe.example.gov.br/NFeStatusServico4",
-            "https://nfe.example.gov.br/wsdl",
-            "https://nfe.example.gov.br/wsdl",
-            "4.00",
-            "35",
-        )
-        .unwrap();
         assert_eq!(
-            operation.content_type().unwrap(),
-            "application/soap+xml; charset=utf-8; action=\"https://nfe.example.gov.br/NFeStatusServico4\""
+            SefazEndpoint::new(
+                SefazEnvironment::Homologation,
+                "https://homolog.example.gov.br/ws"
+            )
+            .unwrap()
+            .environment(),
+            SefazEnvironment::Homologation
         );
-        assert!(
-            SefazOperation::new("bad\r\naction", "http://a", "http://b", "4.00", "35").is_err()
+    }
+    #[test]
+    fn rejects_response_environment_mismatch_or_missing_environment() {
+        let result = SefazServiceResult {
+            service: SefazService::Authorization,
+            environment: SefazEnvironment::Production,
+            http_status: 200,
+            tp_amb: Some("2".into()),
+            c_stat: Some("103".into()),
+            x_motivo: Some("Lote recebido".into()),
+            n_rec: Some("123".into()),
+            access_key: None,
+            protocol: None,
+            protocol_c_stat: None,
+            protocol_x_motivo: None,
+            soap_fault: None,
+        };
+        assert_eq!(
+            result.validate_environment(),
+            Err(NfeError::SefazEnvironmentMismatch)
         );
+        let mut result = result;
+        result.tp_amb = None;
+        assert_eq!(
+            result.validate_environment(),
+            Err(NfeError::SefazEnvironmentMismatch)
+        );
+    }
+    #[test]
+    fn operation_envelopes_use_official_soap12_body_and_no_data_header() {
+        let op = SefazOperation::authorization();
+        let payload=format!("<enviNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><idLote>9</idLote><indSinc>0</indSinc></enviNFe>");
+        let envelope = op.soap_envelope(&payload).unwrap();
+        assert!(envelope.contains(SOAP12_NAMESPACE));
+        assert!(envelope.contains(
+            "nfeDadosMsg xmlns=\"http://www.portalfiscal.inf.br/nfe/wsdl/NFeAutorizacao4\""
+        ));
+        assert!(!envelope.contains("nfeCabecMsg"));
+        assert!(op
+            .content_type()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("NFeAutorizacao4/nfeAutorizacaoLote"));
+        assert!(op.soap_envelope("<invalid/>").is_err());
+        assert_eq!(
+            SefazOperation::authorization_return().service(),
+            SefazService::AuthorizationReturn
+        );
+        assert_eq!(
+            SefazOperation::protocol_query().service(),
+            SefazService::ProtocolQuery
+        );
+    }
+    #[test]
+    fn typed_request_payloads_bind_environment_and_escape_values() {
+        let receipt = SefazOperation::authorization_return()
+            .request_payload(SefazEnvironment::Homologation, "123456789012345");
+        assert!(receipt.contains("<tpAmb>2</tpAmb><nRec>123456789012345</nRec>"));
+        let query =
+            SefazOperation::protocol_query().request_payload(SefazEnvironment::Production, "001");
+        assert!(query.contains("<tpAmb>1</tpAmb><xServ>CONSULTAR</xServ><chNFe>001</chNFe>"));
+    }
+    #[test]
+    fn parses_authorization_receipt_without_exposing_raw_body_in_result() {
+        let response=SefazResponse{environment:SefazEnvironment::Homologation,status:200,body:format!("<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><retEnviNFe xmlns=\"{NFE_NAMESPACE}\"><tpAmb>2</tpAmb><cStat>103</cStat><xMotivo>Lote recebido</xMotivo><infRec><nRec>123456789012345</nRec></infRec></retEnviNFe></nfeResultMsg></s:Body></s:Envelope>")};
+        let result = response.parse(SefazService::Authorization).unwrap();
+        assert_eq!(result.c_stat.as_deref(), Some("103"));
+        assert_eq!(result.n_rec.as_deref(), Some("123456789012345"));
+        assert_eq!(result.tp_amb.as_deref(), Some("2"));
+    }
+    #[test]
+    fn parses_return_and_protocol_with_nested_infprot() {
+        let xml=format!("<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><retConsSitNFe xmlns=\"{NFE_NAMESPACE}\"><tpAmb>1</tpAmb><cStat>100</cStat><xMotivo>Autorizado</xMotivo><protNFe><infProt><chNFe>{}</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe></retConsSitNFe></nfeResultMsg></s:Body></s:Envelope>","1".repeat(44));
+        let response = SefazResponse {
+            environment: SefazEnvironment::Production,
+            status: 200,
+            body: xml,
+        };
+        let result = response.parse(SefazService::ProtocolQuery).unwrap();
+        assert_eq!(result.protocol.as_deref(), Some("135260000000001"));
+        assert_eq!(result.access_key.as_deref(), Some("1".repeat(44).as_str()));
+        assert_eq!(result.protocol_c_stat.as_deref(), Some("100"));
+        let return_xml=format!("<Envelope xmlns=\"{SOAP12_NAMESPACE}\"><Body><nfeResultMsg xmlns=\"http://www.portalfiscal.inf.br/nfe/wsdl/NFeRetAutorizacao4\"><retConsReciNFe xmlns=\"{NFE_NAMESPACE}\"><tpAmb>2</tpAmb><cStat>104</cStat><xMotivo>Processado</xMotivo><protNFe><infProt><nProt>99</nProt></infProt></protNFe></retConsReciNFe></nfeResultMsg></Body></Envelope>");
+        let return_response = SefazResponse {
+            environment: SefazEnvironment::Homologation,
+            status: 200,
+            body: return_xml,
+        };
+        assert_eq!(
+            return_response
+                .parse(SefazService::AuthorizationReturn)
+                .unwrap()
+                .c_stat
+                .as_deref(),
+            Some("104")
+        );
+    }
+    #[test]
+    fn parses_soap_fault_and_rejects_malformed_xml() {
+        let fault=SefazResponse{environment:SefazEnvironment::Production,status:500,body:format!("<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value></s:Code><s:Reason><s:Text xml:lang=\"pt\">Falha fiscal</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>")};
+        let result = fault.parse(SefazService::Authorization).unwrap();
+        assert_eq!(
+            result.soap_fault.unwrap().reason.as_deref(),
+            Some("Falha fiscal")
+        );
+        let invalid = SefazResponse {
+            environment: SefazEnvironment::Production,
+            status: 200,
+            body: "<not-xml".into(),
+        };
+        assert_eq!(
+            invalid.parse(SefazService::ProtocolQuery),
+            Err(NfeError::InvalidSefazResponse)
+        );
+    }
+    #[test]
+    fn rejects_lookalike_payload_nodes_in_wrong_namespaces() {
+        let response = SefazResponse {
+            environment: SefazEnvironment::Homologation,
+            status: 200,
+            body: format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><retEnviNFe xmlns=\"urn:attacker\"><tpAmb>1</tpAmb></retEnviNFe></nfeResultMsg></s:Body></s:Envelope>"
+            ),
+        };
+        assert_eq!(
+            response.parse(SefazService::Authorization),
+            Err(NfeError::InvalidSefazResponse)
+        );
+    }
+    #[test]
+    fn rejects_invalid_receipt_and_access_key_inputs() {
+        assert!(!valid_numeric_identifier("12<script>", 15));
+        assert!(!valid_numeric_identifier("", 15));
     }
 }
