@@ -13,6 +13,7 @@ std = [
     "dep:sha1-sign",
     "dep:ua-cryptography-xml-c14n",
     "dep:x509-cert",
+    "dep:reqwest",
 ]
 
 [dependencies]
@@ -25,3 +26,4 @@ rsa = { version = "0.10", default-features = false, features = ["std", "encoding
 sha1-sign = { package = "sha1", version = "0.11", features = ["oid"], optional = true }
 ua-cryptography-xml-c14n = { version = "0.1.6", optional = true }
 x509-cert = { version = "0.2", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "native-tls"], optional = true }

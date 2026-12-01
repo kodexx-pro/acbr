@@ -1,5 +1,16 @@
 # Revisão do port ACBrDFeUtil
 
+## NF-e 4.00: certificado A1 e transporte SEFAZ
+
+Na revisão atual, `acbr-dfe` também inclui o recorte de domínio/XML NF-e 4.00 descrito em [ACBRDFE_ROADMAP.md](ACBRDFE_ROADMAP.md), a assinatura XMLDSig anterior e agora:
+
+- Leitura em memória de PKCS#12 A1 (`.pfx/.p12`) para identidade de cliente TLS, com senha não retida e erros sem detalhes do segredo. O helper de arquivo limita o tamanho e rejeita symlinks detectados.
+- Cliente de transporte SOAP 1.2, mTLS, TLS mínimo 1.2, timeout limitado e redirecionamentos desativados para não encaminhar a identidade a outro host.
+- A seleção exige `SefazEnvironment` e URL HTTPS explícitos; namespaces WSDL, ação SOAP, UF e versão de dados também são informados pelo chamador. Nenhum endpoint é implicitamente escolhido.
+- Testes unitários usam somente uma identidade e senha fictícias da crate e testam leitura DER/arquivo, senha errada/contêiner inválido, seleção dos dois ambientes e envelope; nenhum teste abre conexão ou transmite XML.
+
+Limites: não há catálogo versionado de endpoint por UF/autorizador/serviço, operações tipadas, parsing de resposta/protocolo ou retry/contingência. A assinatura XML atual recebe PEM/DER separados, não usa diretamente o PKCS#12. O transporte não valida cadeia, validade, revogação, EKU/OIDs ICP-Brasil; não houve validação XSD nem homologação SEFAZ. Consulte os endpoints vigentes no [Portal SVRS](https://dfe-portal.svrs.rs.gov.br/NFE/Servicos) e no portal da SEFAZ responsável.
+
 Fonte principal: `Fontes/ACBrDFe/ACBrDFeUtil.pas`, SVN r49417, com dependências ACBrUtil/ACBrValidador da revisão r49422.
 
 ## Cobertura implementada
@@ -18,7 +29,7 @@ Fonte principal: `Fontes/ACBrDFe/ACBrDFeUtil.pas`, SVN r49417, com dependências
 - `gerar_chave_acesso` recebe `AAMM`; `gerar_chave_acesso_datetime` deriva o período de um `TDateTime` numérico. Código `0`/`-1` aciona geração pseudoaleatória sob `std`; valores `<= -2` mantêm o código zerado, como no Pascal. A conversão usa o mesmo offset de UF sem alterar a data.
 - `TabelaIbge` precisa receber o conteúdo de uma tabela compatível com `ACBrIBGE.txt`; a crate não embute uma cópia mutável dos dados de municípios.
 - `obter_dfe_xml` e `encontrar_uri` são operações textuais, não parser XML com namespace/C14N. Não use esses helpers para validar assinaturas XML.
-- `signature_element()` retorna string vazia porque o corpo ativo de `SignatureElement` no Pascal de referência está comentado. A assinatura criptográfica/canonicalização XML não foi implementada.
+- `signature_element()` no helper portado continua reproduzindo o retorno vazio da rotina Pascal de referência. A assinatura XMLDSig da NF-e é uma implementação separada no módulo `nfe::signature`; isso não altera a compatibilidade daquele helper lexical.
 - `DataHoraTimeZoneModoDeteccao` recebe `TACBrDFe` no Pascal; o Rust oferece uma adaptação que recebe `TimeZoneConf` e o offset local explicitamente, sem depender das classes do componente.
 - Hashes e validações foram comparados com algoritmos da fonte e têm testes locais; ainda falta executar uma suíte diferencial contra FPCUnit para todo o corpus da unit.
 

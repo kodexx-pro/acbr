@@ -10,6 +10,8 @@ use core::fmt::Write as _;
 use crate::util::{gerar_chave_acesso, validar_chave};
 
 #[cfg(feature = "std")]
+pub mod sefaz;
+#[cfg(feature = "std")]
 mod signature;
 #[cfg(feature = "std")]
 pub use signature::canonicalize_xml;
@@ -27,6 +29,14 @@ pub enum NfeError {
     CertificateKeyMismatch,
     XmlCanonicalization,
     SignatureFailure,
+    InvalidPkcs12,
+    UnsafeCertificateFile,
+    CertificateFileTooLarge,
+    InvalidSefazEndpoint,
+    InvalidSefazRequest,
+    SefazClientConfiguration,
+    SefazTransport,
+    SefazResponseTooLarge,
 }
 
 impl core::fmt::Display for NfeError {
@@ -43,6 +53,22 @@ impl core::fmt::Display for NfeError {
             }
             Self::XmlCanonicalization => f.write_str("falha na canonicalização XML C14N"),
             Self::SignatureFailure => f.write_str("falha ao assinar o XML NF-e"),
+            Self::InvalidPkcs12 => f.write_str("contêiner PKCS#12 inválido ou senha incorreta"),
+            Self::UnsafeCertificateFile => {
+                f.write_str("arquivo de certificado inseguro ou inválido")
+            }
+            Self::CertificateFileTooLarge => {
+                f.write_str("arquivo de certificado excede o limite permitido")
+            }
+            Self::InvalidSefazEndpoint => {
+                f.write_str("endpoint SEFAZ inválido; informe explicitamente uma URL HTTPS")
+            }
+            Self::InvalidSefazRequest => f.write_str("requisição SOAP NF-e inválida"),
+            Self::SefazClientConfiguration => {
+                f.write_str("não foi possível configurar o cliente mTLS da SEFAZ")
+            }
+            Self::SefazTransport => f.write_str("falha de transporte SOAP para a SEFAZ"),
+            Self::SefazResponseTooLarge => f.write_str("resposta SOAP excede o limite permitido"),
         }
     }
 }
