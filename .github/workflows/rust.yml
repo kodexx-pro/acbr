@@ -17,6 +17,17 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      - name: Install XML validation tools (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libxml2-utils xmlsec1
+      - name: Install Perl for vendored OpenSSL (Windows)
+        if: matrix.os == 'windows-latest'
+        uses: shogo82148/actions-setup-perl@v1
+        with:
+          perl-version: '5.40'
+          distribution: strawberry
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt

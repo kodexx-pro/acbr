@@ -906,7 +906,7 @@ fn valid_iso_date(value: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn address() -> Address {
@@ -925,7 +925,7 @@ mod tests {
         }
     }
 
-    fn valid_invoice() -> Nfe {
+    pub(crate) fn valid_invoice() -> Nfe {
         let date = EmissionDateTime {
             year: 2026,
             month: 11,
@@ -1192,6 +1192,15 @@ mod tests {
         let digest = STANDARD.encode(sha1::Sha1::digest(inf_c14n));
         assert!(xml.contains(&format!("<Reference URI=\"#NFe{key}\">")));
         assert!(xml.contains(&format!("<DigestValue>{digest}</DigestValue>")));
+        let tampered_xml = xml.replace("Produto de teste", "Produto adulterado");
+        let tampered_path = write_test_xml(&tampered_xml, "tampered");
+        let tampered_path_string = tampered_path.to_string_lossy().into_owned();
+        let rejected = run_independent_tool("verify-nfe-signature.ps1", &[&tampered_path_string]);
+        let _ = std::fs::remove_file(&tampered_path);
+        assert!(
+            !rejected.status.success(),
+            "independent verifier accepted a modified signed invoice"
+        );
     }
 
     #[cfg(feature = "std")]
@@ -1216,6 +1225,161 @@ mod tests {
     }
 
     #[cfg(feature = "std")]
+    fn write_test_xml(xml: &str, suffix: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "acbr-dfe-{}-{}-{suffix}.xml",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(&path, xml).unwrap();
+        path
+    }
+
+    #[cfg(feature = "std")]
+    fn run_independent_tool(script: &str, args: &[&str]) -> std::process::Output {
+        use std::process::Command;
+        #[cfg(windows)]
+        #[cfg(windows)]
+        let script_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("scripts")
+            .join(script);
+        #[cfg(windows)]
+        {
+            Command::new("powershell.exe")
+                .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-File"])
+                .arg(script_path)
+                .args(args)
+                .output()
+                .expect("PowerShell is required to run independent NF-e validation")
+        }
+        #[cfg(not(windows))]
+        {
+            let xml = args.first().expect("XML path argument");
+            match script {
+                "validate-nfe-xsd.ps1" => Command::new("xmllint")
+                    .args(["--noout", "--schema"])
+                    .arg(args.get(1).expect("XSD path argument"))
+                    .arg(xml)
+                    .output()
+                    .expect("xmllint is required; install libxml2-utils"),
+                "verify-nfe-signature.ps1" => Command::new("xmlsec1")
+                    .args([
+                        "--verify",
+                        "--insecure",
+                        "--id-attr:Id",
+                        "infNFe",
+                        "--pubkey-cert-der",
+                    ])
+                    .arg(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                            .join("src/nfe/testdata/test-certificate.der"),
+                    )
+                    .arg(xml)
+                    .output()
+                    .expect("xmlsec1 is required to independently verify XMLDSig"),
+                _ => panic!("unknown independent verification script"),
+            }
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn pinned_official_xsd_bundle_matches_documented_sha256() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/schemas/PL_010h_v1.03");
+        let expected = [
+            (
+                "nfe_v4.00.xsd",
+                "920fd7c04a35b49d0b7f56792e650e63cef76cf1b23f10995b1bbec1f0202774",
+            ),
+            (
+                "leiauteNFe_v4.00.xsd",
+                "f1bedcdf38e8f6536be2f1a3fb8fb5c27a23364f62a8f7dab0ff884635a000e6",
+            ),
+            (
+                "tiposBasico_v4.00.xsd",
+                "772619c85723e598840667ca66e7298a250442df47eeb94b397d2a333ce62047",
+            ),
+            (
+                "DFeTiposBasicos_v1.00.xsd",
+                "22cc19e1bb09808ec475d0ad830303699cbf167d630e57023f7d7f1e7c2cb1cc",
+            ),
+            (
+                "xmldsig-core-schema_v1.01.xsd",
+                "78f924e7c9cbeb1e4be900b3b1e7faf2d901972635842980fd43dabb533c512b",
+            ),
+        ];
+        for (name, expected_hash) in expected {
+            let bytes = std::fs::read(root.join(name)).unwrap();
+            let digest = openssl::sha::sha256(&bytes);
+            let actual = digest
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            assert_eq!(actual, expected_hash, "unexpected schema bytes for {name}");
+        }
+    }
+    #[cfg(feature = "std")]
+    #[test]
+    fn generated_nfe_validates_against_pinned_official_xsd_and_rejects_invalid_model() {
+        let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/schemas/PL_010h_v1.03/nfe_v4.00.xsd");
+        let xml = valid_invoice()
+            .to_xml_signed(
+                include_str!("testdata/test-private-key.pem"),
+                include_bytes!("testdata/test-certificate.der"),
+            )
+            .unwrap();
+        let valid_path = write_test_xml(&xml, "valid");
+        let schema_string = schema.to_string_lossy().into_owned();
+        let valid_path_string = valid_path.to_string_lossy().into_owned();
+        let valid = run_independent_tool(
+            "validate-nfe-xsd.ps1",
+            &[&valid_path_string, &schema_string],
+        );
+        let _ = std::fs::remove_file(&valid_path);
+        assert!(
+            valid.status.success(),
+            "XSD validator rejected generated NF-e: {}",
+            String::from_utf8_lossy(&valid.stderr)
+        );
+
+        let invalid_xml = xml.replace("<mod>55</mod>", "<mod>99</mod>");
+        let invalid_path = write_test_xml(&invalid_xml, "invalid");
+        let invalid_path_string = invalid_path.to_string_lossy().into_owned();
+        let rejected = run_independent_tool(
+            "validate-nfe-xsd.ps1",
+            &[&invalid_path_string, &schema_string],
+        );
+        let _ = std::fs::remove_file(&invalid_path);
+        assert!(
+            !rejected.status.success(),
+            "XSD validator accepted a deliberately invalid NF-e"
+        );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn independently_verifies_enveloped_signature_with_system_xml_signature_implementation() {
+        let identity = sefaz::A1Identity::from_pkcs12_der(
+            include_bytes!("testdata/test-identity.p12"),
+            "fixture-password",
+        )
+        .unwrap();
+        let xml = valid_invoice().to_xml_signed_with_a1(&identity).unwrap();
+        let path = write_test_xml(&xml, "signed");
+        let path_string = path.to_string_lossy().into_owned();
+        let result = run_independent_tool("verify-nfe-signature.ps1", &[&path_string]);
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            result.status.success(),
+            "independent XMLDSig verifier rejected NF-e signature: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
     #[test]
     fn refuses_to_authorize_an_invoice_in_a_different_environment_without_network() {
         let identity = sefaz::A1Identity::from_pkcs12_der(

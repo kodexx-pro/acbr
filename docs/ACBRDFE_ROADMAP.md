@@ -15,14 +15,16 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [x] Serializador XML ordenado, escapando caracteres de conteúdo e com formatação decimal estável.
 - [x] Grupos `cobr/fat/dup` e `infAdic`, na ordem `transp`, `cobr`, `pag`, `infAdic`.
 - [ ] Completar os grupos e variantes do leiaute por MOC/XSD e ampliar as validações de domínio e consistência tributária.
-- [ ] Adicionar validação por XSD oficial e comparar arquivos de referência do ACBr Pascal.
+- [x] Validar a fixture NF-e gerada contra o pacote NF-e 4.00 PL_010h v1.03, com hashes e proveniência fixados.
+- [ ] Completar validação XSD para todos os grupos e variantes fiscais e comparar saídas Pascal.
 
 ### Fase 2 — Assinatura XMLDSig (integração PKCS#12 disponível)
 
 - [x] Implementar C14N 1.0 sem comentários para `infNFe` e `SignedInfo`, digest SHA-1 em Base64 e assinatura RSA-SHA1 envelopada.
 - [x] Incluir `KeyInfo/X509Data/X509Certificate`, validar que o certificado X.509 DER corresponde à chave RSA e verificar a assinatura em teste automatizado.
 - [x] Ler contêiner A1 `.pfx/.p12` PKCS#12 com senha em memória para identidade TLS e assinar NF-e diretamente com a chave/certificado extraídos; erros não incluem senha ou conteúdo do certificado.
-- [ ] Validar validade, cadeia e revogação do certificado; validar o XML assinado contra os XSD oficiais e homologar com SEFAZ.
+- [x] Verificar independentemente XMLDSig com SignedXml no Windows e xmlsec1 no Linux; o conteúdo adulterado é rejeitado.
+- [ ] Validar validade, cadeia e revogação do certificado e homologar o XML assinado com SEFAZ.
 
 > RSA-SHA1 foi incluído por compatibilidade com o perfil XMLDSig legado indicado para NF-e. Ele é obsoleto para novos protocolos; não reutilize esta rotina fora da integração fiscal compatível.
 
@@ -35,12 +37,21 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [ ] Implementar configuração/registro versionado de endpoints por UF, autorizador, serviço e ambiente; a aplicação deve consultar as listas oficiais vigentes.
 - [ ] Completar os campos de protocolo e os códigos/motivos de rejeição e cobrir variantes de todas as UFs/autorizadores; adicionar inutilização, eventos, status, cadastro e distribuição.
 - [ ] Implementar política explícita de retry/idempotência e fluxos de contingência; erros de transporte permanecem genéricos, sem ecoar payload ou credenciais.
-- [ ] Criar testes de contrato e homologar em ambiente de homologação das SEFAZ.
+- [x] Testar SOAP 1.2/mTLS com certificado de teste em servidor HTTPS local e validação XSD offline.
+- [ ] Ampliar contratos de resposta para UFs/autorizadores e homologar em ambiente SEFAZ.
 
-O transporte e as operações locais estão implementados, mas não houve conexão a SEFAZ nem envio de nota real. A fase não está completa: o chamador precisa fornecer o endpoint oficial correspondente ao autorizador, serviço e ambiente; os resultados representam apenas os campos cobertos e não substituem a interpretação completa do protocolo fiscal. O XML ainda precisa de validação XSD e homologação. O transporte não valida a cadeia, validade, revogação ou OIDs ICP-Brasil do certificado A1.
+O transporte e as operações locais estão implementados, mas não houve conexão à SEFAZ nem envio de nota real. A fase não está completa: o chamador fornece endpoint oficial do autorizador/serviço/ambiente; os resultados são parciais e não substituem interpretação integral do protocolo fiscal. A validação XSD foi executada para a fixture da crate, não para toda a NF-e. Ainda não há validação de cadeia, validade, revogação ou OIDs ICP-Brasil do certificado A1.
 
 ## Referência
 
 Manual de Orientação do Contribuinte — MOC versão 7.0 e anexos de leiaute/regra de validação, publicados no [Portal Nacional da NF-e](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=ndIjl+iEFdE%3D). Antes de liberar funcionalidades fiscais, confirmar a versão dos esquemas XSD e notas técnicas adotadas pelos serviços nacionais/estaduais.
 
 Referências operacionais oficiais consultadas em 2026-11-30: [MOC 7.0 (TLS 1.2+ e SOAP 1.2)](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=LrBx7WT9PuA%3D#page=52), [NT 2016.002 (serviços, métodos e parâmetros `nfeDadosMsg`/`nfeResultMsg`)](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=mqf2EDdt9Ug%3D#page=13), [Portal Nacional — URLs oficiais por serviço/UF](https://www.nfe.fazenda.gov.br/portal/WebServices.aspx?AspxAutoDetectCookieSupport=1), [Portal SVRS — serviços por UF/ambiente](https://dfe-portal.svrs.rs.gov.br/NFE/Servicos), [SEFAZ-SP — URLs dos Web Services](https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WEBSERVICES.aspx) e [SEFAZ-PR — endpoints NF-e 4.00](https://sped.fazenda.pr.gov.br/NFe/Pagina/Enderecos-dos-ambientes-de-homologacao-e-producao-Versao-400). Os endpoints são variáveis; não foram embutidos como defaults.
+
+## XSD, assinatura independente e reprodução local
+
+O caso de serialização do teste é validado offline contra o pacote oficial espelhado PL_010h_v1.03; a origem, commit do espelho e hashes SHA-256 estão em [crates/acbr-dfe/tests/schemas/PL_010h_v1.03/README.md](../crates/acbr-dfe/tests/schemas/PL_010h_v1.03/README.md). A verificação de assinatura usa uma segunda implementação (Windows: .NET SignedXml; Linux: xmlsec1). A suíte instala libxml2-utils e xmlsec1 em Ubuntu; no Windows usa Windows PowerShell e os validadores .NET.
+
+Reprodução: cargo test -p acbr-dfe. Casos negativos incluem XML com modelo inválido, assinatura alterada, SOAP com namespace incorreto/Fault, ambiente divergente, senha PKCS#12 incorreta. O teste HTTPS usa apenas fixtures autoassinadas descartáveis e não acessa a rede externa.
+
+Limites: a validação XSD é só para o XML gerado por fixtures existentes, não para todo grupo fiscal/variante NF-e nem prova regras de negócio ou aceite. O pacote é uma cópia local identificada por hashes e versão; confirme no catálogo oficial antes de atualizar. Testes locais não substituem homologação SEFAZ, confiança/cadeia ICP-Brasil, validade/revogação do A1, nem garantem endpoint real.

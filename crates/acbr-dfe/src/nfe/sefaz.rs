@@ -269,6 +269,15 @@ impl SefazClient {
         identity: A1Identity,
         timeout: Duration,
     ) -> Result<Self, NfeError> {
+        Self::new_inner(endpoint, identity, timeout, None)
+    }
+
+    fn new_inner(
+        endpoint: SefazEndpoint,
+        identity: A1Identity,
+        timeout: Duration,
+        additional_root: Option<reqwest::Certificate>,
+    ) -> Result<Self, NfeError> {
         if timeout.is_zero() || timeout > Duration::from_secs(300) {
             return Err(NfeError::SefazClientConfiguration);
         }
@@ -277,12 +286,16 @@ impl SefazClient {
             signing_key,
             certificate_der,
         } = identity;
-        let client = ClientBuilder::new()
+        let mut builder = ClientBuilder::new()
             .identity(tls_identity)
             .https_only(true)
             .min_tls_version(Version::TLS_1_2)
             .redirect(Policy::none())
-            .timeout(timeout)
+            .timeout(timeout);
+        if let Some(root) = additional_root {
+            builder = builder.add_root_certificate(root);
+        }
+        let client = builder
             .build()
             .map_err(|_| NfeError::SefazClientConfiguration)?;
         Ok(Self {
@@ -594,7 +607,7 @@ fn xml_escape(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     const TEST_P12: &[u8] = include_bytes!("testdata/test-identity.p12");
     const TEST_PASSWORD: &str = "fixture-password";
@@ -763,6 +776,207 @@ mod tests {
             response.parse(SefazService::Authorization),
             Err(NfeError::InvalidSefazResponse)
         );
+    }
+    pub(crate) fn local_mtls_client() -> (SefazClient, std::thread::JoinHandle<String>) {
+        use openssl::{
+            asn1::Asn1Time,
+            hash::MessageDigest,
+            pkey::PKey,
+            rsa::Rsa,
+            ssl::{SslAcceptor, SslMethod, SslVerifyMode},
+            x509::{
+                extension::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAlternativeName},
+                X509NameBuilder, X509,
+            },
+        };
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            thread,
+        };
+
+        let identity = A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).unwrap();
+        let ca_certificate = X509::from_der(&identity.certificate_der).unwrap();
+        let server_key = PKey::from_rsa(Rsa::generate(2048).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "localhost").unwrap();
+        let name = name.build();
+
+        let mut server_cert = X509::builder().unwrap();
+        server_cert.set_version(2).unwrap();
+        let serial = openssl::bn::BigNum::from_u32(2)
+            .unwrap()
+            .to_asn1_integer()
+            .unwrap();
+        server_cert.set_serial_number(&serial).unwrap();
+        server_cert.set_subject_name(&name).unwrap();
+        server_cert
+            .set_issuer_name(ca_certificate.subject_name())
+            .unwrap();
+        server_cert.set_pubkey(&server_key).unwrap();
+        server_cert
+            .set_not_before(&Asn1Time::days_from_now(0).unwrap())
+            .unwrap();
+        server_cert
+            .set_not_after(&Asn1Time::days_from_now(2).unwrap())
+            .unwrap();
+        server_cert
+            .append_extension(BasicConstraints::new().critical().build().unwrap())
+            .unwrap();
+        server_cert
+            .append_extension(
+                KeyUsage::new()
+                    .critical()
+                    .digital_signature()
+                    .key_encipherment()
+                    .build()
+                    .unwrap(),
+            )
+            .unwrap();
+        server_cert
+            .append_extension(ExtendedKeyUsage::new().server_auth().build().unwrap())
+            .unwrap();
+        let san = {
+            let context = server_cert.x509v3_context(Some(&ca_certificate), None);
+            SubjectAlternativeName::new()
+                .dns("localhost")
+                .ip("127.0.0.1")
+                .build(&context)
+                .unwrap()
+        };
+        server_cert.append_extension(san).unwrap();
+        server_cert
+            .sign(&identity.signing_key, MessageDigest::sha256())
+            .unwrap();
+        let server_cert = server_cert.build();
+
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls_server()).unwrap();
+        acceptor.set_certificate(&server_cert).unwrap();
+        acceptor.set_private_key(&server_key).unwrap();
+        acceptor.check_private_key().unwrap();
+        acceptor
+            .cert_store_mut()
+            .add_cert(ca_certificate.clone())
+            .unwrap();
+        acceptor.set_verify(SslVerifyMode::PEER | SslVerifyMode::FAIL_IF_NO_PEER_CERT);
+        let acceptor = acceptor.build();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut stream = acceptor
+                .accept(socket)
+                .expect("client certificate must pass mTLS");
+            assert!(stream.ssl().peer_certificate().is_some());
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let count = stream.read(&mut chunk).unwrap();
+                if count == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..count]);
+                if let Some(header_end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..header_end]);
+                    let body_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= header_end + 4 + body_len {
+                        break;
+                    }
+                }
+            }
+            let request = String::from_utf8_lossy(&bytes).into_owned();
+            let (result_root, status_xml) = if request.contains("<consReciNFe") {
+                ("retConsReciNFe", "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
+            } else if request.contains("<consSitNFe") {
+                ("retConsSitNFe", "<cStat>100</cStat><xMotivo>Autorizado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000002</nProt></infProt></protNFe>")
+            } else {
+                ("retEnviNFe", "<cStat>103</cStat><xMotivo>Lote recebido</xMotivo><infRec><nRec>123456789012345</nRec></infRec>")
+            };
+            let response_body = format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><{result_root} xmlns=\"{NFE_NAMESPACE}\"><tpAmb>2</tpAmb>{status_xml}</{result_root}></nfeResultMsg></s:Body></s:Envelope>"
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                response_body.len(),
+                response_body
+            )
+            .unwrap();
+            stream.flush().unwrap();
+            request
+        });
+
+        let root = reqwest::Certificate::from_der(&ca_certificate.to_der().unwrap()).unwrap();
+        let endpoint = SefazEndpoint::new(
+            SefazEnvironment::Homologation,
+            &format!("https://localhost:{}/nfe", address.port()),
+        )
+        .unwrap();
+        let client =
+            SefazClient::new_inner(endpoint, identity, Duration::from_secs(10), Some(root))
+                .unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn local_mutual_tls_runs_authorization_return_over_soap12_and_parses_result() {
+        let (client, server) = local_mtls_client();
+        let result = client.authorization_return("123456789012345").unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(result.c_stat.as_deref(), Some("104"));
+        assert_eq!(result.protocol.as_deref(), Some("135260000000001"));
+        assert!(request.contains("application/soap+xml"));
+        assert!(request.contains(SOAP12_NAMESPACE));
+        assert!(request.contains("<tpAmb>2</tpAmb><nRec>123456789012345</nRec>"));
+    }
+
+    #[test]
+    fn local_mutual_tls_authorization_signs_with_a1_and_parses_receipt() {
+        let (client, server) = local_mtls_client();
+        let invoice = super::super::tests::valid_invoice();
+        let result = client
+            .authorize("000000000000001", true, &[invoice])
+            .unwrap();
+        let request = server.join().unwrap();
+
+        assert_eq!(result.c_stat.as_deref(), Some("103"));
+        assert_eq!(result.n_rec.as_deref(), Some("123456789012345"));
+        assert!(request.contains("NFeAutorizacao4"));
+        assert!(request.contains("<enviNFe"));
+        assert!(request.contains("<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"));
+        assert!(request.contains("<X509Certificate>"));
+    }
+
+    #[test]
+    fn local_mutual_tls_runs_protocol_query_over_soap12_and_parses_result() {
+        let (client, server) = local_mtls_client();
+        let mut key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let result = client.query_protocol(&key).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(result.c_stat.as_deref(), Some("100"));
+        assert_eq!(result.protocol.as_deref(), Some("135260000000002"));
+        assert!(request.contains(&format!("<chNFe>{key}</chNFe>")));
+        key.clear();
     }
     #[test]
     fn rejects_invalid_receipt_and_access_key_inputs() {
