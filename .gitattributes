@@ -1,3 +1,4 @@
 
 # Keep pinned upstream XSD bytes unchanged for provenance hashes.
 crates/acbr-dfe/tests/schemas/PL_010h_v1.03/*.xsd whitespace=-blank-at-eol
+crates/acbr-dfe/tests/schemas/PL_010h_v1.03/*.xsd -text
