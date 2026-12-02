@@ -11,12 +11,14 @@ pub use nfe::canonicalize_xml;
 #[cfg(feature = "std")]
 pub use nfe::sefaz::{
     A1Identity, NfeCancellation, NfeCorrectionLetter, NfeDistDfeActor, NfeDistDfeDocument,
-    NfeDistDfeFilter, NfeDistDfeQuery, NfeDistDfeResult, NfeEventAuthor, NfeEventBatchResult,
-    NfeEventItemResult, NfeInutilization, NfeManifestationKind, NfeRecipientManifestation,
-    NfeRegistrationAddress, NfeRegistrationFilter, NfeRegistrationQuery, NfeRegistrationRecord,
-    NfeRegistrationResult, NfeServiceStatusQuery, NfeServiceStatusResult, SefazClient,
-    SefazEndpoint, SefazEnvironment, SefazOperation, SefazResponse, SefazService,
-    SefazServiceResult, SefazSoapFault,
+    NfeDistDfeEventSummary, NfeDistDfeFilter, NfeDistDfePayload, NfeDistDfeProcessedEvent,
+    NfeDistDfeProcessedInvoice, NfeDistDfeQuery, NfeDistDfeResult, NfeDistDfeSummary,
+    NfeEventAuthor, NfeEventBatchResult, NfeEventItemResult, NfeFiscalModel, NfeInutilization,
+    NfeManifestationKind, NfeRecipientManifestation, NfeRegistrationAddress, NfeRegistrationFilter,
+    NfeRegistrationQuery, NfeRegistrationRecord, NfeRegistrationResult, NfeServiceStatusQuery,
+    NfeServiceStatusResult, SefazAuthorizer, SefazCatalogEntry, SefazClient, SefazEndpoint,
+    SefazEndpointCatalog, SefazEnvironment, SefazOperation, SefazResponse, SefazRoutingMode,
+    SefazService, SefazServiceResult, SefazSoapFault,
 };
 pub use nfe::{
     Address, CofinsTax, Decimal, EmissionDateTime, IcmsTax, InfNFe, Nfe, NfeAdditionalInfo,

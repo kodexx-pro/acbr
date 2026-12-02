@@ -10,6 +10,8 @@ use core::fmt::Write as _;
 use crate::util::{gerar_chave_acesso, validar_chave};
 
 #[cfg(feature = "std")]
+pub mod catalog;
+#[cfg(feature = "std")]
 pub mod sefaz;
 #[cfg(feature = "std")]
 mod signature;
@@ -39,6 +41,7 @@ pub enum NfeError {
     SefazResponseTooLarge,
     InvalidSefazResponse,
     SefazEnvironmentMismatch,
+    UnsupportedSefazEndpoint,
 }
 
 impl core::fmt::Display for NfeError {
@@ -75,6 +78,9 @@ impl core::fmt::Display for NfeError {
             Self::SefazEnvironmentMismatch => {
                 f.write_str("ambiente informado pela SEFAZ diverge do ambiente configurado")
             }
+            Self::UnsupportedSefazEndpoint => f.write_str(
+                "endpoint SEFAZ não suportado ou não confirmado no catálogo oficial para a seleção informada",
+            ),
         }
     }
 }
@@ -1474,6 +1480,10 @@ pub(crate) mod tests {
             (
                 "Evento_NFe_PL_010d_v1.03/xmldsig-core-schema_v1.01.xsd",
                 "f56744a5f51c03f027de13f39f869307091781a9ef1d91b1ebe14719ce28e1ac",
+            ),
+            (
+                "PL_010h_v1.03/procNFe_v4.00.xsd",
+                "d61d15303f8ccf77e6e5d77a8153255a6906e0d00385dc5000db19ed3bfa96e0",
             ),
         ];
         for (name, expected_hash) in expected {

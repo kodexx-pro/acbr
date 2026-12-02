@@ -13,5 +13,8 @@
 | tiposBasico_v4.00.xsd | 772619C85723E598840667CA66E7298A250442DF47EEB94B397D2A333CE62047 |
 | DFeTiposBasicos_v1.00.xsd | 22CC19E1BB09808EC475D0AD830303699CBF167D630E57023F7D7F1E7C2CB1CC |
 | xmldsig-core-schema_v1.01.xsd | 78F924E7C9CBEB1E4BE900B3B1E7FAF2D901972635842980FD43DABB533C512B |
+| procNFe_v4.00.xsd | D61D15303F8CCF77E6E5D77A8153255A6906E0D00385DC5000DB19ED3BFA96E0 |
+
+`procNFe_v4.00.xsd` was retrieved on 2026-12-02 directly from SVRS (`https://dfe-portal.svrs.rs.gov.br/Schemas/PRNFE/procNFe_v4.00.xsd`) because `PL_010h_v1.03` defines `TNfeProc` in `leiauteNFe_v4.00.xsd` without re-publishing the `procNFe_v4.00.xsd` wrapper.
 
 This is a pinned, locally reproducible mirror, not a live download during tests. Compare the version against the official portal before upgrading the bundle. The schemas validate XML structure and datatypes only; they do not establish fiscal-rule approval, certificate trust, SEFAZ acceptance, or full model coverage.
