@@ -160,6 +160,7 @@ pub enum SefazService {
     ProtocolQuery,
     ServiceStatus,
     RegistrationQuery,
+    DfeDistribution,
     EventReception,
     Inutilization,
 }
@@ -171,6 +172,7 @@ impl SefazService {
             Self::ProtocolQuery => "NFeConsultaProtocolo4",
             Self::ServiceStatus => "NFeStatusServico4",
             Self::RegistrationQuery => "CadConsultaCadastro4",
+            Self::DfeDistribution => "NFeDistribuicaoDFe",
             Self::EventReception => "NFeRecepcaoEvento4",
             Self::Inutilization => "NFeInutilizacao4",
         }
@@ -182,6 +184,7 @@ impl SefazService {
             Self::ProtocolQuery => "nfeConsultaNF",
             Self::ServiceStatus => "nfeStatusServicoNF",
             Self::RegistrationQuery => "consultaCadastro",
+            Self::DfeDistribution => "nfeDistDFeInteresse",
             Self::EventReception => "nfeRecepcaoEvento",
             Self::Inutilization => "nfeInutilizacaoNF",
         }
@@ -193,6 +196,7 @@ impl SefazService {
             Self::ProtocolQuery => "consSitNFe",
             Self::ServiceStatus => "consStatServ",
             Self::RegistrationQuery => "ConsCad",
+            Self::DfeDistribution => "distDFeInt",
             Self::EventReception => "envEvento",
             Self::Inutilization => "inutNFe",
         }
@@ -204,6 +208,7 @@ impl SefazService {
             Self::ProtocolQuery => "retConsSitNFe",
             Self::ServiceStatus => "retConsStatServ",
             Self::RegistrationQuery => "retConsCad",
+            Self::DfeDistribution => "retDistDFeInt",
             Self::EventReception => "retEnvEvento",
             Self::Inutilization => "retInutNFe",
         }
@@ -214,6 +219,7 @@ impl SefazService {
                 name,
                 "nfeResultMsg" | "consultaCadastroResult" | "consultaCadastro4Result"
             ),
+            Self::DfeDistribution => matches!(name, "nfeDistDFeInteresseResult" | "nfeResultMsg"),
             _ => name == "nfeResultMsg",
         }
     }
@@ -259,6 +265,11 @@ impl SefazOperation {
             service: SefazService::RegistrationQuery,
         }
     }
+    pub const fn dfe_distribution() -> Self {
+        Self {
+            service: SefazService::DfeDistribution,
+        }
+    }
     pub const fn event_reception() -> Self {
         Self {
             service: SefazService::EventReception,
@@ -283,6 +294,12 @@ impl SefazOperation {
         }
         // Inclusive C14N would add any inherited SOAP prefix to signed nodes.
         // Each wrapper uses its own default namespace, replaced by the payload's.
+        if self.service == SefazService::DfeDistribution {
+            return Ok(format!(
+                "<Envelope xmlns=\"{SOAP12_NAMESPACE}\"><Body><nfeDistDFeInteresse xmlns=\"{}\"><nfeDadosMsg>{payload_xml}</nfeDadosMsg></nfeDistDFeInteresse></Body></Envelope>",
+                self.service.service_namespace()
+            ));
+        }
         Ok(format!(
             "<Envelope xmlns=\"{SOAP12_NAMESPACE}\"><Body><nfeDadosMsg xmlns=\"{}\">{payload_xml}</nfeDadosMsg></Body></Envelope>",
             self.service.service_namespace()
@@ -306,6 +323,7 @@ impl SefazOperation {
             SefazService::ProtocolQuery => format!("<consSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>{}</chNFe></consSitNFe>", xml_escape(input)),
             SefazService::ServiceStatus => format!("<consStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><cUF>{}</cUF><xServ>STATUS</xServ></consStatServ>", xml_escape(input)),
             SefazService::RegistrationQuery => input.to_owned(),
+            SefazService::DfeDistribution => input.to_owned(),
             SefazService::EventReception => input.to_owned(),
             SefazService::Inutilization => input.to_owned(),
         }
@@ -440,6 +458,13 @@ impl SefazClient {
         let payload = query.to_xml()?;
         let response = self.send(&SefazOperation::registration_query(), &payload)?;
         response.parse_registration_query()
+    }
+    /// Consulta a distribuição de DF-e de interesse (`NFeDistribuicaoDFe`, leiaute 1.01)
+    /// no Ambiente Nacional, validando entrada/saída e descompactando `docZip` (GZip/Base64).
+    pub fn distribute_dfe(&self, query: &NfeDistDfeQuery) -> Result<NfeDistDfeResult, NfeError> {
+        let payload = query.to_xml(self.endpoint.environment())?;
+        let response = self.send(&SefazOperation::dfe_distribution(), &payload)?;
+        response.parse_dist_dfe()
     }
     /// Registra evento de cancelamento (tpEvento=110111), assinado com a chave
     /// A1 carregada em memória. Não envia nada além do endpoint configurado.
@@ -639,17 +664,135 @@ impl NfeRegistrationQuery {
                     }
             }
             NfeRegistrationFilter::Cnpj(cnpj) => valid_cnpj_identifier(cnpj),
-            NfeRegistrationFilter::Cpf(cpf) => {
-                cpf.len() == 11
-                    && cpf.bytes().all(|b| b.is_ascii_digit())
-                    && crate::util::validar_cpf_dfe(cpf)
-            }
+            NfeRegistrationFilter::Cpf(cpf) => valid_cpf_identifier(cpf),
         };
         if !valid_filter {
             return Err(NfeError::InvalidSefazRequest);
         }
         Ok(())
     }
+}
+
+/// Identificação exclusiva do ator interessado em `NFeDistribuicaoDFe`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NfeDistDfeActor {
+    Cnpj(String),
+    Cpf(String),
+}
+
+/// Modalidade exclusiva de consulta em `NFeDistribuicaoDFe`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NfeDistDfeFilter {
+    DistNsu { ult_nsu: String },
+    ConsNsu { nsu: String },
+    ConsChNfe { access_key: String },
+}
+
+/// Pedido de distribuição de DF-e de interesse (`NFeDistribuicaoDFe`, leiaute 1.01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeDistDfeQuery {
+    pub c_uf_autor: Option<String>,
+    pub actor: NfeDistDfeActor,
+    pub filter: NfeDistDfeFilter,
+}
+
+impl NfeDistDfeQuery {
+    pub fn from_last_nsu(
+        c_uf_autor: Option<String>,
+        actor: NfeDistDfeActor,
+        ult_nsu: impl Into<String>,
+    ) -> Self {
+        Self {
+            c_uf_autor,
+            actor,
+            filter: NfeDistDfeFilter::DistNsu {
+                ult_nsu: ult_nsu.into(),
+            },
+        }
+    }
+
+    pub fn by_nsu(
+        c_uf_autor: Option<String>,
+        actor: NfeDistDfeActor,
+        nsu: impl Into<String>,
+    ) -> Self {
+        Self {
+            c_uf_autor,
+            actor,
+            filter: NfeDistDfeFilter::ConsNsu { nsu: nsu.into() },
+        }
+    }
+
+    pub fn by_access_key(
+        c_uf_autor: Option<String>,
+        actor: NfeDistDfeActor,
+        access_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            c_uf_autor,
+            actor,
+            filter: NfeDistDfeFilter::ConsChNfe {
+                access_key: access_key.into(),
+            },
+        }
+    }
+
+    /// Serializa `distDFeInt` v1.01 validando UF, ator (`CNPJ`/`CPF`) e filtro (`distNSU`, `consNSU` ou `consChNFe`).
+    pub fn to_xml(&self, environment: SefazEnvironment) -> Result<String, NfeError> {
+        self.validate()?;
+        let uf_xml = match &self.c_uf_autor {
+            Some(c_uf) => format!("<cUFAutor>{c_uf}</cUFAutor>"),
+            None => String::new(),
+        };
+        let actor_xml = match &self.actor {
+            NfeDistDfeActor::Cnpj(cnpj) => format!("<CNPJ>{cnpj}</CNPJ>"),
+            NfeDistDfeActor::Cpf(cpf) => format!("<CPF>{cpf}</CPF>"),
+        };
+        let filter_xml = match &self.filter {
+            NfeDistDfeFilter::DistNsu { ult_nsu } => {
+                format!("<distNSU><ultNSU>{ult_nsu}</ultNSU></distNSU>")
+            }
+            NfeDistDfeFilter::ConsNsu { nsu } => format!("<consNSU><NSU>{nsu}</NSU></consNSU>"),
+            NfeDistDfeFilter::ConsChNfe { access_key } => {
+                format!("<consChNFe><chNFe>{access_key}</chNFe></consChNFe>")
+            }
+        };
+        Ok(format!(
+            "<distDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>{}</tpAmb>{uf_xml}{actor_xml}{filter_xml}</distDFeInt>",
+            environment.tp_amb()
+        ))
+    }
+
+    fn validate(&self) -> Result<(), NfeError> {
+        if let Some(ref c_uf) = self.c_uf_autor {
+            if !valid_state_code(c_uf) {
+                return Err(NfeError::InvalidSefazRequest);
+            }
+        }
+        let valid_actor = match &self.actor {
+            NfeDistDfeActor::Cnpj(cnpj) => valid_cnpj_identifier(cnpj),
+            NfeDistDfeActor::Cpf(cpf) => valid_cpf_identifier(cpf),
+        };
+        let valid_filter = match &self.filter {
+            NfeDistDfeFilter::DistNsu { ult_nsu } => valid_nsu(ult_nsu),
+            NfeDistDfeFilter::ConsNsu { nsu } => valid_nsu(nsu),
+            NfeDistDfeFilter::ConsChNfe { access_key } => crate::util::validar_chave(access_key),
+        };
+        if !valid_actor || !valid_filter {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(())
+    }
+}
+
+fn valid_cpf_identifier(value: &str) -> bool {
+    value.len() == 11
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && crate::util::validar_cpf_dfe(value)
+}
+
+fn valid_nsu(value: &str) -> bool {
+    value.len() == 15 && value.bytes().all(|b| b.is_ascii_digit())
 }
 
 impl NfeInutilization {
@@ -1037,6 +1180,50 @@ impl SefazResponse {
     /// Interpreta e valida integralmente o retorno `retConsCad` v2.00 ou SOAP Fault.
     pub fn parse_registration_query(&self) -> Result<NfeRegistrationResult, NfeError> {
         parse_registration_query_response(self)
+    }
+
+    /// Interpreta e valida integralmente o retorno `retDistDFeInt` v1.01,
+    /// descompactando cada `docZip` em XML UTF-8, ou SOAP Fault.
+    pub fn parse_dist_dfe(&self) -> Result<NfeDistDfeResult, NfeError> {
+        parse_dist_dfe_response(self)
+    }
+}
+
+/// Documento compactado (`docZip`) devolvido em `retDistDFeInt/loteDistDFeInt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeDistDfeDocument {
+    pub nsu: Option<String>,
+    pub schema: String,
+    pub xml: String,
+}
+
+/// Resultado tipado e validado de `NFeDistribuicaoDFe` (`retDistDFeInt` v1.01)
+/// ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeDistDfeResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub tp_amb: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub dh_resp: Option<String>,
+    pub ult_nsu: Option<String>,
+    pub max_nsu: Option<String>,
+    pub documents: Vec<NfeDistDfeDocument>,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeDistDfeResult {
+    /// Indica se houve documentos localizados e retornados (`cStat == "138"`, sem SOAP Fault).
+    pub fn has_documents(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("138")
+    }
+
+    /// Indica consulta processada sem novos documentos (`cStat == "137"`, sem SOAP Fault).
+    pub fn is_empty_result(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("137")
     }
 }
 
@@ -1712,6 +1899,161 @@ fn parse_cad_ender(
         cep,
     })
 }
+
+fn parse_dist_dfe_response(response: &SefazResponse) -> Result<NfeDistDfeResult, NfeError> {
+    parse_soap_body(
+        response,
+        SefazService::DfeDistribution,
+        |fault| NfeDistDfeResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            tp_amb: None,
+            ver_aplic: None,
+            c_stat: None,
+            x_motivo: None,
+            dh_resp: None,
+            ult_nsu: None,
+            max_nsu: None,
+            documents: Vec::new(),
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "1.01")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            const EXPECTED_FIELDS: [&str; 8] = [
+                "tpAmb",
+                "verAplic",
+                "cStat",
+                "xMotivo",
+                "dhResp",
+                "ultNSU",
+                "maxNSU",
+                "loteDistDFeInt",
+            ];
+            let mut values: [Option<String>; 7] = [const { None }; 7];
+            let mut documents = Vec::new();
+            let mut last_idx: Option<usize> = None;
+
+            for child in root.children().filter(|n| n.is_element()) {
+                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                let idx = EXPECTED_FIELDS
+                    .iter()
+                    .position(|name| *name == child.tag_name().name())
+                    .ok_or(NfeError::InvalidSefazResponse)?;
+                if last_idx.is_some_and(|prev| idx <= prev) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                last_idx = Some(idx);
+                if idx == 7 {
+                    for doc_node in child.children().filter(|n| n.is_element()) {
+                        if doc_node.tag_name().name() != "docZip"
+                            || doc_node.tag_name().namespace() != Some(NFE_NAMESPACE)
+                        {
+                            return Err(NfeError::InvalidSefazResponse);
+                        }
+                        if documents.len() >= 50 {
+                            return Err(NfeError::InvalidSefazResponse);
+                        }
+                        documents.push(decode_doc_zip(doc_node)?);
+                    }
+                    if documents.is_empty() {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                } else {
+                    values[idx] = Some(child.text().unwrap_or("").to_owned());
+                }
+            }
+
+            let [tp_amb, ver_aplic, c_stat, x_motivo, dh_resp, ult_nsu, max_nsu] = values;
+            let tp_amb = tp_amb.ok_or(NfeError::InvalidSefazResponse)?;
+            if !matches!(tp_amb.as_str(), "1" | "2") {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            if tp_amb != response.environment.tp_amb() {
+                return Err(NfeError::SefazEnvironmentMismatch);
+            }
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| v.len() == 3 && v.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let dh_resp = dh_resp
+                .filter(|v| valid_event_datetime(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let ult_nsu = ult_nsu
+                .filter(|v| valid_nsu(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let max_nsu = max_nsu
+                .filter(|v| valid_nsu(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            Ok(NfeDistDfeResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                tp_amb: Some(tp_amb),
+                ver_aplic: Some(ver_aplic),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                dh_resp: Some(dh_resp),
+                ult_nsu: Some(ult_nsu),
+                max_nsu: Some(max_nsu),
+                documents,
+                soap_fault: None,
+            })
+        },
+    )
+}
+
+fn decode_doc_zip(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
+) -> Result<NfeDistDfeDocument, NfeError> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let nsu = match node.attribute("NSU") {
+        Some(value) => {
+            if !valid_nsu(value) {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            Some(value.to_owned())
+        }
+        None => None,
+    };
+    let schema = node
+        .attribute("schema")
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+        .map(str::to_owned)
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let encoded: String = node
+        .text()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if encoded.is_empty() {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let compressed = STANDARD
+        .decode(encoded)
+        .map_err(|_| NfeError::InvalidSefazResponse)?;
+    let decompressed = acbr_util::gunzip_with_limit(&compressed, MAX_RESPONSE_BYTES as usize)
+        .map_err(|_| NfeError::InvalidSefazResponse)?;
+    let xml = String::from_utf8(decompressed).map_err(|_| NfeError::InvalidSefazResponse)?;
+    if ua_cryptography_xml_c14n::roxmltree::Document::parse(&xml).is_err() {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    Ok(NfeDistDfeDocument { nsu, schema, xml })
+}
 fn result_from_node(
     root: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
     service: SefazService,
@@ -1987,6 +2329,15 @@ pub(crate) mod tests {
                 ("retConsStatServ", " versao=\"4.00\"", true, "<verAplic>SVRS2026</verAplic><cStat>107</cStat><xMotivo>Servico em Operacao</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><tMed>1</tMed>")
             } else if request.contains("<ConsCad") {
                 ("retConsCad", " versao=\"2.00\"", false, "<infCons><verAplic>SP_NFE_PL009_V4</verAplic><cStat>111</cStat><xMotivo>Consulta cadastro com uma ocorrencia</xMotivo><UF>SP</UF><CNPJ>12ABC34501DE35</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>12ABC34501DE35</CNPJ><UF>SP</UF><cSit>1</cSit><indCredNFe>1</indCredNFe><indCredCTe>0</indCredCTe><xNome>EMPRESA TESTE LTDA</xNome><xFant>EMPRESA TESTE</xFant><xRegApur>NORMAL</xRegApur><CNAE>4711302</CNAE><dIniAtiv>2020-01-15</dIniAtiv><dUltSit>2025-05-01</dUltSit><ender><xLgr>RUA TESTE</xLgr><nro>100</nro><xBairro>CENTRO</xBairro><cMun>3550308</cMun><xMun>SAO PAULO</xMun><CEP>01001000</CEP></ender></infCad></infCons>")
+            } else if request.contains("<distDFeInt") {
+                use base64::{engine::general_purpose::STANDARD, Engine as _};
+                let res_nfe = format!(
+                    "<resNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><chNFe>35261111222333000181550010000000011123456784</chNFe><CNPJ>12ABC34501DE35</CNPJ><xNome>EMPRESA TESTE LTDA</xNome><IE>110042490114</IE><dhEmi>2026-12-01T10:00:00-03:00</dhEmi><tpNF>1</tpNF><vNF>1500.00</vNF><dhRecbto>2026-12-01T10:05:00-03:00</dhRecbto><nProt>135260000000001</nProt><cSitNFe>1</cSitNFe></resNFe>"
+                );
+                let gz = STANDARD.encode(acbr_util::gzip(res_nfe.as_bytes()).unwrap());
+                return format!(
+                    "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeDistDFeInteresseResponse xmlns=\"http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe\"><nfeDistDFeInteresseResult><retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0.0</verAplic><cStat>138</cStat><xMotivo>Documento localizado</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000001</ultNSU><maxNSU>000000000000001</maxNSU><loteDistDFeInt><docZip NSU=\"000000000000001\" schema=\"resNFe_v1.01.xsd\">{gz}</docZip></loteDistDFeInt></retDistDFeInt></nfeDistDFeInteresseResult></nfeDistDFeInteresseResponse></s:Body></s:Envelope>"
+                );
             } else if request.contains("<consReciNFe") {
                 ("retConsReciNFe", "", true, "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
             } else if request.contains("<consSitNFe") {
@@ -2923,6 +3274,287 @@ pub(crate) mod tests {
         ] {
             assert_eq!(
                 wrap(&bad_payload).parse_registration_query(),
+                Err(NfeError::InvalidSefazResponse),
+                "expected rejection for payload={bad_payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn dist_dfe_request_and_response_pass_official_schemas_over_local_mtls() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let (client, server) = local_mtls_client();
+        let query = NfeDistDfeQuery::from_last_nsu(
+            Some("35".into()),
+            NfeDistDfeActor::Cnpj("12ABC34501DE35".into()),
+            "000000000000000",
+        );
+        let result = client.distribute_dfe(&query).unwrap();
+        let request = server.join().unwrap();
+
+        assert!(result.has_documents());
+        assert!(!result.is_empty_result());
+        assert_eq!(result.environment, SefazEnvironment::Homologation);
+        assert_eq!(result.http_status, 200);
+        assert_eq!(result.version.as_deref(), Some("1.01"));
+        assert_eq!(result.tp_amb.as_deref(), Some("2"));
+        assert_eq!(result.ver_aplic.as_deref(), Some("1.0.0"));
+        assert_eq!(result.c_stat.as_deref(), Some("138"));
+        assert_eq!(result.ult_nsu.as_deref(), Some("000000000000001"));
+        assert_eq!(result.max_nsu.as_deref(), Some("000000000000001"));
+        assert_eq!(result.documents.len(), 1);
+        let doc = &result.documents[0];
+        assert_eq!(doc.nsu.as_deref(), Some("000000000000001"));
+        assert_eq!(doc.schema, "resNFe_v1.01.xsd");
+        assert!(doc.xml.contains("<resNFe"));
+        assert!(doc.xml.contains("<CNPJ>12ABC34501DE35</CNPJ>"));
+
+        let res_nfe_schema = super::super::tests::validate_test_xsd(
+            &doc.xml,
+            "DistribuicaoDFe_NFe_v1.04/resNFe_v1.01.xsd",
+        );
+        assert!(
+            res_nfe_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&res_nfe_schema.stderr)
+        );
+
+        assert!(request.contains("application/soap+xml"));
+        assert!(request.contains("NFeDistribuicaoDFe/nfeDistDFeInteresse"));
+        let soap_request = request.split_once("\r\n\r\n").unwrap().1;
+        let soap = ua_cryptography_xml_c14n::roxmltree::Document::parse(soap_request).unwrap();
+        let envelope = soap.root_element();
+        assert!(envelope.has_tag_name((SOAP12_NAMESPACE, "Envelope")));
+        let body = envelope.first_element_child().unwrap();
+        let op_wrapper = body.first_element_child().unwrap();
+        assert!(op_wrapper.has_tag_name((
+            SefazService::DfeDistribution.service_namespace().as_str(),
+            "nfeDistDFeInteresse"
+        )));
+        let dados_msg = op_wrapper.first_element_child().unwrap();
+        assert!(dados_msg.has_tag_name((
+            SefazService::DfeDistribution.service_namespace().as_str(),
+            "nfeDadosMsg"
+        )));
+        let payload = dados_msg.first_element_child().unwrap();
+        assert!(payload.has_tag_name((NFE_NAMESPACE, "distDFeInt")));
+        let request_xml = &soap_request[payload.range()];
+        let request_schema = super::super::tests::validate_test_xsd(
+            request_xml,
+            "DistribuicaoDFe_NFe_v1.04/distDFeInt_v1.01.xsd",
+        );
+        assert!(
+            request_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&request_schema.stderr)
+        );
+
+        let access_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        for valid_q in [
+            NfeDistDfeQuery::by_nsu(
+                None,
+                NfeDistDfeActor::Cpf("11144477735".into()),
+                "000000000000042",
+            ),
+            NfeDistDfeQuery::by_access_key(
+                Some("35".into()),
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                access_key.clone(),
+            ),
+        ] {
+            let xml = valid_q.to_xml(SefazEnvironment::Production).unwrap();
+            let check = super::super::tests::validate_test_xsd(
+                &xml,
+                "DistribuicaoDFe_NFe_v1.04/distDFeInt_v1.01.xsd",
+            );
+            assert!(
+                check.status.success(),
+                "{}",
+                String::from_utf8_lossy(&check.stderr)
+            );
+        }
+
+        let res_evento = format!(
+            "<resEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><cOrgao>91</cOrgao><CNPJ>12ABC34501DE35</CNPJ><chNFe>{access_key}</chNFe><dhEvento>2026-12-01T12:00:00-03:00</dhEvento><tpEvento>210210</tpEvento><nSeqEvento>1</nSeqEvento><xEvento>Ciencia da Operacao</xEvento><dhRecbto>2026-12-01T12:00:05-03:00</dhRecbto><nProt>891260000000001</nProt></resEvento>"
+        );
+        assert!(super::super::tests::validate_test_xsd(
+            &res_evento,
+            "DistribuicaoDFe_NFe_v1.04/resEvento_v1.01.xsd",
+        )
+        .status
+        .success());
+        let gz_ev = STANDARD.encode(acbr_util::gzip(res_evento.as_bytes()).unwrap());
+        let ret_xml = format!(
+            "<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>1</tpAmb><verAplic>1.0.0</verAplic><cStat>138</cStat><xMotivo>Documento localizado</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000005</ultNSU><maxNSU>000000000000005</maxNSU><loteDistDFeInt><docZip NSU=\"000000000000005\" schema=\"resEvento_v1.01.xsd\">{gz_ev}</docZip></loteDistDFeInt></retDistDFeInt>"
+        );
+        assert!(super::super::tests::validate_test_xsd(
+            &ret_xml,
+            "DistribuicaoDFe_NFe_v1.04/retDistDFeInt_v1.01.xsd",
+        )
+        .status
+        .success());
+        let embedded_resp = SefazResponse {
+            environment: SefazEnvironment::Production,
+            status: 200,
+            body: format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeDistDFeInteresseResult xmlns=\"http://www.portalfiscal.inf.br/nfe/wsdl/NFeDistribuicaoDFe\">{}</nfeDistDFeInteresseResult></s:Body></s:Envelope>",
+                xml_escape(&ret_xml)
+            ),
+        };
+        let parsed = embedded_resp.parse_dist_dfe().unwrap();
+        assert!(parsed.has_documents());
+        assert_eq!(parsed.documents[0].schema, "resEvento_v1.01.xsd");
+        assert!(parsed.documents[0].xml.contains("Ciencia da Operacao"));
+        let generic = embedded_resp.parse(SefazService::DfeDistribution).unwrap();
+        assert_eq!(generic.c_stat.as_deref(), Some("138"));
+    }
+
+    #[test]
+    fn dist_dfe_rejects_invalid_inputs_and_malformed_or_mismatched_responses() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let valid_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        for invalid in [
+            NfeDistDfeQuery::from_last_nsu(
+                Some("91".into()),
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                "000000000000000",
+            ),
+            NfeDistDfeQuery::from_last_nsu(
+                None,
+                NfeDistDfeActor::Cnpj("11222333000182".into()),
+                "000000000000000",
+            ),
+            NfeDistDfeQuery::from_last_nsu(
+                None,
+                NfeDistDfeActor::Cnpj("12ABC34501DE36".into()),
+                "000000000000000",
+            ),
+            NfeDistDfeQuery::from_last_nsu(
+                None,
+                NfeDistDfeActor::Cpf("11144477736".into()),
+                "000000000000000",
+            ),
+            NfeDistDfeQuery::from_last_nsu(
+                None,
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                "123",
+            ),
+            NfeDistDfeQuery::by_nsu(
+                None,
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                "00000000000000A",
+            ),
+            NfeDistDfeQuery::by_access_key(
+                None,
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                format!("{}0", &valid_key[..43]),
+            ),
+        ] {
+            assert_eq!(
+                invalid.to_xml(SefazEnvironment::Homologation),
+                Err(NfeError::InvalidSefazRequest),
+                "expected rejection for {invalid:?}"
+            );
+        }
+
+        let (empty_client, empty_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeDistDFeInteresseResult><retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0.0</verAplic><cStat>137</cStat><xMotivo>Nenhum documento localizado</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000010</ultNSU><maxNSU>000000000000010</maxNSU></retDistDFeInt></nfeDistDFeInteresseResult></s:Body></s:Envelope>"
+            )
+        });
+        let empty = empty_client
+            .distribute_dfe(&NfeDistDfeQuery::from_last_nsu(
+                None,
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                "000000000000010",
+            ))
+            .unwrap();
+        let _ = empty_server.join().unwrap();
+        assert!(empty.is_empty_result());
+        assert!(!empty.has_documents());
+        assert!(empty.documents.is_empty());
+
+        let (mismatch_client, mismatch_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeDistDFeInteresseResult><retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>1</tpAmb><verAplic>1.0.0</verAplic><cStat>137</cStat><xMotivo>Nenhum documento localizado</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000010</ultNSU><maxNSU>000000000000010</maxNSU></retDistDFeInt></nfeDistDFeInteresseResult></s:Body></s:Envelope>"
+            )
+        });
+        assert_eq!(
+            mismatch_client.distribute_dfe(&NfeDistDfeQuery::from_last_nsu(
+                None,
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                "000000000000010",
+            )),
+            Err(NfeError::SefazEnvironmentMismatch)
+        );
+        let _ = mismatch_server.join().unwrap();
+
+        let (fault_client, fault_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><s:Fault><s:Code><s:Value>s:Receiver</s:Value></s:Code><s:Reason><s:Text xml:lang=\"pt\">Indisponivel</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>"
+            )
+        });
+        let fault = fault_client
+            .distribute_dfe(&NfeDistDfeQuery::from_last_nsu(
+                None,
+                NfeDistDfeActor::Cnpj("11222333000181".into()),
+                "000000000000010",
+            ))
+            .unwrap();
+        let _ = fault_server.join().unwrap();
+        assert!(!fault.has_documents());
+        assert_eq!(
+            fault.soap_fault.as_ref().and_then(|f| f.reason.as_deref()),
+            Some("Indisponivel")
+        );
+
+        let wrap = |inner: &str| {
+            SefazResponse {
+            environment: SefazEnvironment::Homologation,
+            status: 200,
+            body: format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeDistDFeInteresseResult>{inner}</nfeDistDFeInteresseResult></s:Body></s:Envelope>"
+            ),
+        }
+        };
+        let gz_not_xml = STANDARD.encode(acbr_util::gzip(b"not xml at all").unwrap());
+        let gz_non_utf8 = STANDARD.encode(acbr_util::gzip(&[0xff, 0xfe, 0xfd]).unwrap());
+        let not_gzip = STANDARD.encode(b"plain text not gzip");
+        for bad_payload in [
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>137</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"urn:attacker\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>137</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>137</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>123</ultNSU><maxNSU>000000000000000</maxNSU></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>138</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU><loteDistDFeInt/></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>138</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU><loteDistDFeInt><docZip NSU=\"000000000000001\" schema=\"resNFe_v1.01.xsd\">!!!not-base64!!!</docZip></loteDistDFeInt></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>138</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU><loteDistDFeInt><docZip NSU=\"000000000000001\" schema=\"resNFe_v1.01.xsd\">{not_gzip}</docZip></loteDistDFeInt></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>138</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU><loteDistDFeInt><docZip NSU=\"000000000000001\" schema=\"resNFe_v1.01.xsd\">{gz_non_utf8}</docZip></loteDistDFeInt></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>138</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU><loteDistDFeInt><docZip NSU=\"000000000000001\" schema=\"resNFe_v1.01.xsd\">{gz_not_xml}</docZip></loteDistDFeInt></retDistDFeInt>"),
+            format!("<retDistDFeInt xmlns=\"{NFE_NAMESPACE}\" versao=\"1.01\"><tpAmb>2</tpAmb><verAplic>1.0</verAplic><cStat>138</cStat><xMotivo>Ok</xMotivo><dhResp>2026-12-02T10:00:00-03:00</dhResp><ultNSU>000000000000000</ultNSU><maxNSU>000000000000000</maxNSU><loteDistDFeInt><docZip NSU=\"bad\" schema=\"resNFe_v1.01.xsd\">{gz_not_xml}</docZip></loteDistDFeInt></retDistDFeInt>"),
+        ] {
+            assert_eq!(
+                wrap(&bad_payload).parse_dist_dfe(),
                 Err(NfeError::InvalidSefazResponse),
                 "expected rejection for payload={bad_payload}"
             );

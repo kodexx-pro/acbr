@@ -35,6 +35,7 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [x] Implementar autorização de lote (`enviNFe`, 1–50 documentos; síncrono limitado a 1), retorno de autorização (`consReciNFe`) e consulta de protocolo (`consSitNFe`), assinando as NF-e do lote com A1.
 - [x] Implementar consulta de status do serviço (`NFeStatusServico4`, `nfeStatusServicoNF`) com `NfeServiceStatusQuery`, validação estrita de `retConsStatServ` (`NfeServiceStatusResult`) e testes contra XSD oficiais SVRS/PRNFE em servidor mTLS local.
 - [x] Implementar consulta de cadastro (`CadConsultaCadastro4`, `consultaCadastro`, leiaute `2.00`) com `NfeRegistrationQuery`, suporte a CNPJ numérico/alfanumérico, validação estrita de `retConsCad` (`NfeRegistrationResult`) e testes contra XSD oficiais de `PL_010d_v1.03` em servidor mTLS local.
+- [x] Implementar distribuição de DF-e (`NFeDistribuicaoDFe`, `nfeDistDFeInteresse`, leiaute `1.01`) com `NfeDistDfeQuery` (`distNSU`, `consNSU`, `consChNFe`), validação estrita de `retDistDFeInt`, descompactação GZip/Base64 limitada em tamanho de `docZip` e testes contra XSD oficiais de `PL_NFeDistDFe_104` em servidor mTLS local.
 - [x] Implementar registro de cancelamento (`envEvento`, evento 110111) com `infEvento` assinado por A1, validação dos dados essenciais e leitura do resultado `retEnvEvento/retEvento/infEvento`.
 - [x] Validar `detEvento`, `evento` e `envEvento` do cancelamento 110111 com XSD oficiais e verificar a assinatura dentro do SOAP em teste local.
 - [x] Implementar inutilização síncrona (`NFeInutilizacao4`, método `nfeInutilizacaoNF`) para modelos 55/65; assinar `infInut`, verificar faixa até 10.000 e interpretar status/motivo/protocolo em `retInutNFe`.
@@ -43,7 +44,7 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [x] Interpretar `retEnviNFe`, `retConsReciNFe`, `retConsSitNFe`, `infProt` e SOAP Fault em resultado estruturado, limitando tamanho e texto e conferindo namespace e ambiente retornado.
 - [x] Interpretar resultado básico do evento (`retEnvEvento/retEvento/infEvento`); o extrator expõe status, motivo, chave e protocolo quando presentes.
 - [ ] Implementar configuração/registro versionado de endpoints por UF, autorizador, serviço e ambiente; a aplicação deve consultar as listas oficiais vigentes.
-- [ ] Completar os campos de protocolo e os códigos/motivos de rejeição e cobrir variantes de todas as UFs/autorizadores (inclusive o envelope específico de MT em `CadConsultaCadastro4`); adicionar eventos além do cancelamento e distribuição de DF-e (`NFeDistribuicaoDFe`).
+- [ ] Completar os campos de protocolo e os códigos/motivos de rejeição e cobrir variantes de todas as UFs/autorizadores (inclusive o envelope específico de MT em `CadConsultaCadastro4`); adicionar eventos além do cancelamento e modelos tipados para os XML internos de `docZip`.
 - [ ] Implementar política explícita de retry/idempotência e fluxos de contingência; erros de transporte permanecem genéricos, sem ecoar payload ou credenciais.
 - [x] Testar SOAP 1.2/mTLS com certificado de teste em servidor HTTPS local e validação XSD offline.
 - [ ] Ampliar contratos de resposta para UFs/autorizadores e homologar em ambiente SEFAZ.

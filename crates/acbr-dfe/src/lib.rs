@@ -10,7 +10,8 @@ pub mod nfe;
 pub use nfe::canonicalize_xml;
 #[cfg(feature = "std")]
 pub use nfe::sefaz::{
-    A1Identity, NfeInutilization, NfeRegistrationAddress, NfeRegistrationFilter,
+    A1Identity, NfeDistDfeActor, NfeDistDfeDocument, NfeDistDfeFilter, NfeDistDfeQuery,
+    NfeDistDfeResult, NfeInutilization, NfeRegistrationAddress, NfeRegistrationFilter,
     NfeRegistrationQuery, NfeRegistrationRecord, NfeRegistrationResult, NfeServiceStatusQuery,
     NfeServiceStatusResult, SefazClient, SefazEndpoint, SefazEnvironment, SefazOperation,
     SefazResponse, SefazService, SefazServiceResult, SefazSoapFault,

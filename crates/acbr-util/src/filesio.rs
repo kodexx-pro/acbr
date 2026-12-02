@@ -308,6 +308,9 @@ mod tests {
         let compressed = zip(raw).unwrap();
         assert!(compressed.len() > raw.len() / 2);
         assert_eq!(unzip(&compressed).unwrap(), raw);
+        let gz = gzip(raw).unwrap();
+        assert_eq!(gunzip_with_limit(&gz, 1024).unwrap(), raw);
+        assert!(gunzip_with_limit(&gz, 4).is_err());
     }
     #[test]
     fn checks_and_versions() {
@@ -347,6 +350,29 @@ pub fn unzip(input: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut decoder = flate2::read::ZlibDecoder::new(input);
     let mut output = Vec::new();
     decoder.read_to_end(&mut output)?;
+    Ok(output)
+}
+/// GZip-compresses bytes (RFC 1952), as used in `NFeDistribuicaoDFe` `docZip`.
+pub fn gzip(input: &[u8]) -> std::io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(input)?;
+    encoder.finish()
+}
+/// Decompresses GZip bytes (RFC 1952) up to `max_bytes`, rejecting oversized payloads.
+pub fn gunzip_with_limit(input: &[u8], max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let decoder = flate2::read::GzDecoder::new(input);
+    let mut output = Vec::new();
+    decoder
+        .take((max_bytes as u64).saturating_add(1))
+        .read_to_end(&mut output)?;
+    if output.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "gzip payload exceeds limit",
+        ));
+    }
     Ok(output)
 }
 /// Uses the argument as a path when it names an existing file, otherwise returns the input.

@@ -14,3 +14,6 @@ crates/acbr-dfe/tests/schemas/StatusServico_NFe_v4.00/*.xsd -text
 
 crates/acbr-dfe/tests/schemas/ConsultaCadastro_NFe_v2.00/*.xsd whitespace=-blank-at-eol
 crates/acbr-dfe/tests/schemas/ConsultaCadastro_NFe_v2.00/*.xsd -text
+
+crates/acbr-dfe/tests/schemas/DistribuicaoDFe_NFe_v1.04/*.xsd whitespace=-blank-at-eol
+crates/acbr-dfe/tests/schemas/DistribuicaoDFe_NFe_v1.04/*.xsd -text
