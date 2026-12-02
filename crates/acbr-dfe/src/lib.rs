@@ -10,11 +10,13 @@ pub mod nfe;
 pub use nfe::canonicalize_xml;
 #[cfg(feature = "std")]
 pub use nfe::sefaz::{
-    A1Identity, NfeDistDfeActor, NfeDistDfeDocument, NfeDistDfeFilter, NfeDistDfeQuery,
-    NfeDistDfeResult, NfeInutilization, NfeRegistrationAddress, NfeRegistrationFilter,
-    NfeRegistrationQuery, NfeRegistrationRecord, NfeRegistrationResult, NfeServiceStatusQuery,
-    NfeServiceStatusResult, SefazClient, SefazEndpoint, SefazEnvironment, SefazOperation,
-    SefazResponse, SefazService, SefazServiceResult, SefazSoapFault,
+    A1Identity, NfeCancellation, NfeCorrectionLetter, NfeDistDfeActor, NfeDistDfeDocument,
+    NfeDistDfeFilter, NfeDistDfeQuery, NfeDistDfeResult, NfeEventAuthor, NfeEventBatchResult,
+    NfeEventItemResult, NfeInutilization, NfeManifestationKind, NfeRecipientManifestation,
+    NfeRegistrationAddress, NfeRegistrationFilter, NfeRegistrationQuery, NfeRegistrationRecord,
+    NfeRegistrationResult, NfeServiceStatusQuery, NfeServiceStatusResult, SefazClient,
+    SefazEndpoint, SefazEnvironment, SefazOperation, SefazResponse, SefazService,
+    SefazServiceResult, SefazSoapFault,
 };
 pub use nfe::{
     Address, CofinsTax, Decimal, EmissionDateTime, IcmsTax, InfNFe, Nfe, NfeAdditionalInfo,

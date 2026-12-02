@@ -473,18 +473,52 @@ impl SefazClient {
         batch_id: &str,
         cancellation: &NfeCancellation,
     ) -> Result<SefazServiceResult, NfeError> {
-        if !valid_numeric_identifier(batch_id, 15) {
-            return Err(NfeError::InvalidSefazRequest);
-        }
         let unsigned = cancellation.to_xml(self.endpoint.environment(), batch_id)?;
+        let response = self.sign_and_send_event(&unsigned, &cancellation.event_id())?;
+        let result = response.parse(SefazService::EventReception)?;
+        result.validate_environment()?;
+        Ok(result)
+    }
+
+    /// Registra evento de Carta de Correção Eletrônica (CC-e, tpEvento=110110)
+    /// para NF-e modelo 55, assinando `infEvento` com a identidade A1 e
+    /// validando o retorno `retEnvEvento` v1.00.
+    pub fn send_correction_letter(
+        &self,
+        batch_id: &str,
+        letter: &NfeCorrectionLetter,
+    ) -> Result<NfeEventBatchResult, NfeError> {
+        let unsigned = letter.to_xml(self.endpoint.environment(), batch_id)?;
+        let response = self.sign_and_send_event(&unsigned, &letter.event_id())?;
+        response.parse_event_reception()
+    }
+
+    /// Registra evento de Manifestação do Destinatário (`210200`, `210210`,
+    /// `210220` ou `210240`) destinado ao Ambiente Nacional (`cOrgao=91`),
+    /// assinando `infEvento` com a identidade A1 e validando `retEnvEvento` v1.00.
+    pub fn send_manifestation(
+        &self,
+        batch_id: &str,
+        manifestation: &NfeRecipientManifestation,
+    ) -> Result<NfeEventBatchResult, NfeError> {
+        let unsigned = manifestation.to_xml(self.endpoint.environment(), batch_id)?;
+        let response = self.sign_and_send_event(&unsigned, &manifestation.event_id())?;
+        response.parse_event_reception()
+    }
+
+    fn sign_and_send_event(
+        &self,
+        unsigned_xml: &str,
+        event_id: &str,
+    ) -> Result<SefazResponse, NfeError> {
         let signed = super::signature::sign_xml_fragment(
-            &unsigned,
+            unsigned_xml,
             "infEvento",
-            &cancellation.event_id(),
+            event_id,
             &self.signing_key,
             &self.certificate_der,
         )?;
-        self.execute(&SefazOperation::event_reception(), &signed)
+        self.send(&SefazOperation::event_reception(), &signed)
     }
 
     /// Inutiliza uma faixa de numeração (modelo 55 ou 65), assinando `infInut`
@@ -552,6 +586,43 @@ impl SefazClient {
     }
 }
 
+/// Identificação exclusiva do autor de evento NF-e (CNPJ 14 dígitos ou CPF 11 dígitos).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NfeEventAuthor {
+    Cnpj(String),
+    Cpf(String),
+}
+
+impl NfeEventAuthor {
+    fn validate(&self) -> Result<(), NfeError> {
+        let valid = match self {
+            Self::Cnpj(cnpj) => {
+                valid_numeric_identifier(cnpj, 14)
+                    && cnpj.len() == 14
+                    && crate::util::validar_cnpj_dfe(cnpj)
+            }
+            Self::Cpf(cpf) => {
+                valid_numeric_identifier(cpf, 11)
+                    && cpf.len() == 11
+                    && crate::util::validar_cpf_dfe(cpf)
+            }
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(NfeError::InvalidSefazRequest)
+        }
+    }
+
+    fn to_xml_element(&self) -> Result<String, NfeError> {
+        self.validate()?;
+        Ok(match self {
+            Self::Cnpj(cnpj) => format!("<CNPJ>{cnpj}</CNPJ>"),
+            Self::Cpf(cpf) => format!("<CPF>{cpf}</CPF>"),
+        })
+    }
+}
+
 /// Pedido tipado de evento de cancelamento NF-e (MOC 7.0, tpEvento 110111).
 /// Os campos são públicos para facilitar composição; `to_xml` revalida tudo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -562,6 +633,61 @@ pub struct NfeCancellation {
     pub authorization_protocol: String,
     pub occurred_at: String,
     pub justification: String,
+}
+
+/// Pedido tipado de Carta de Correção Eletrônica NF-e (MOC, tpEvento 110110, modelo 55).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeCorrectionLetter {
+    pub c_uf: String,
+    pub author: NfeEventAuthor,
+    pub access_key: String,
+    pub sequence: u8,
+    pub occurred_at: String,
+    pub correction: String,
+}
+
+/// Modalidade oficial de Manifestação do Destinatário (MOC, `NFeRecepcaoEvento4` / AN).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NfeManifestationKind {
+    /// `210200` — Confirmação da Operação.
+    Confirmation,
+    /// `210210` — Ciência da Operação (Ciência da Emissão).
+    Awareness,
+    /// `210220` — Desconhecimento da Operação.
+    UnknownOperation,
+    /// `210240` — Operação não Realizada (exige justificativa).
+    OperationNotPerformed,
+}
+
+impl NfeManifestationKind {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Confirmation => "210200",
+            Self::Awareness => "210210",
+            Self::UnknownOperation => "210220",
+            Self::OperationNotPerformed => "210240",
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Confirmation => "Confirmacao da Operacao",
+            Self::Awareness => "Ciencia da Operacao",
+            Self::UnknownOperation => "Desconhecimento da Operacao",
+            Self::OperationNotPerformed => "Operacao nao Realizada",
+        }
+    }
+}
+
+/// Pedido tipado de Manifestação do Destinatário NF-e (modelo 55, `cOrgao = 91` AN).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeRecipientManifestation {
+    pub kind: NfeManifestationKind,
+    pub author: NfeEventAuthor,
+    pub access_key: String,
+    pub sequence: u8,
+    pub occurred_at: String,
+    pub justification: Option<String>,
 }
 
 /// Pedido de inutilização NF-e/NFC-e conforme `NFeInutilizacao4` e MOC atual.
@@ -887,6 +1013,39 @@ fn cnpj_alphanumeric_digit(value: &[u8]) -> Option<u8> {
     })
 }
 
+const CCE_USAGE_CONDITIONS: &str = "A Carta de Correcao e disciplinada pelo paragrafo 1o-A do art. 7o do Convenio S/N, de 15 de dezembro de 1970 e pode ser utilizada para regularizacao de erro ocorrido na emissao de documento fiscal, desde que o erro nao esteja relacionado com: I - as variaveis que determinam o valor do imposto tais como: base de calculo, aliquota, diferenca de preco, quantidade, valor da operacao ou da prestacao; II - a correcao de dados cadastrais que implique mudanca do remetente ou do destinatario; III - a data de emissao ou de saida.";
+
+fn build_event_batch_xml(
+    environment: SefazEnvironment,
+    batch_id: &str,
+    event_id: &str,
+    c_orgao: &str,
+    author: &NfeEventAuthor,
+    access_key: &str,
+    occurred_at: &str,
+    tp_evento: &str,
+    sequence: u8,
+    det_evento_xml: &str,
+) -> Result<String, NfeError> {
+    if !valid_numeric_identifier(batch_id, 15) {
+        return Err(NfeError::InvalidSefazRequest);
+    }
+    let author_xml = author.to_xml_element()?;
+    Ok(format!(
+        "<envEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>{}</idLote><evento versao=\"1.00\"><infEvento Id=\"{}\"><cOrgao>{}</cOrgao><tpAmb>{}</tpAmb>{}<chNFe>{}</chNFe><dhEvento>{}</dhEvento><tpEvento>{}</tpEvento><nSeqEvento>{}</nSeqEvento><verEvento>1.00</verEvento>{}</infEvento></evento></envEvento>",
+        batch_id,
+        event_id,
+        c_orgao,
+        environment.tp_amb(),
+        author_xml,
+        access_key,
+        xml_escape(occurred_at),
+        tp_evento,
+        sequence,
+        det_evento_xml,
+    ))
+}
+
 impl NfeCancellation {
     pub fn event_id(&self) -> String {
         format!("ID110111{}01", self.access_key)
@@ -898,28 +1057,30 @@ impl NfeCancellation {
         batch_id: &str,
     ) -> Result<String, NfeError> {
         self.validate()?;
-        if !valid_numeric_identifier(batch_id, 15) {
-            return Err(NfeError::InvalidSefazRequest);
-        }
-        Ok(format!(
-            "<envEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>{}</idLote><evento versao=\"1.00\"><infEvento Id=\"{}\"><cOrgao>{}</cOrgao><tpAmb>{}</tpAmb><CNPJ>{}</CNPJ><chNFe>{}</chNFe><dhEvento>{}</dhEvento><tpEvento>110111</tpEvento><nSeqEvento>1</nSeqEvento><verEvento>1.00</verEvento><detEvento versao=\"1.00\"><descEvento>Cancelamento</descEvento><nProt>{}</nProt><xJust>{}</xJust></detEvento></infEvento></evento></envEvento>",
-            batch_id,
-            self.event_id(),
-            self.c_uf,
-            environment.tp_amb(),
-            self.issuer_cnpj,
-            self.access_key,
-            xml_escape(&self.occurred_at),
+        let author = NfeEventAuthor::Cnpj(self.issuer_cnpj.clone());
+        let det_evento = format!(
+            "<detEvento versao=\"1.00\"><descEvento>Cancelamento</descEvento><nProt>{}</nProt><xJust>{}</xJust></detEvento>",
             self.authorization_protocol,
             xml_escape(&self.justification),
-        ))
+        );
+        build_event_batch_xml(
+            environment,
+            batch_id,
+            &self.event_id(),
+            &self.c_uf,
+            &author,
+            &self.access_key,
+            &self.occurred_at,
+            "110111",
+            1,
+            &det_evento,
+        )
     }
 
     fn validate(&self) -> Result<(), NfeError> {
+        let author = NfeEventAuthor::Cnpj(self.issuer_cnpj.clone());
         if !valid_state_code(&self.c_uf)
-            || !valid_numeric_identifier(&self.issuer_cnpj, 14)
-            || self.issuer_cnpj.len() != 14
-            || !crate::util::validar_cnpj_dfe(&self.issuer_cnpj)
+            || author.validate().is_err()
             || !crate::util::validar_chave(&self.access_key)
             || self.access_key.get(0..2) != Some(self.c_uf.as_str())
             // MOC allows a certificate from the head office or another branch
@@ -933,6 +1094,139 @@ impl NfeCancellation {
         }
         Ok(())
     }
+}
+
+impl NfeCorrectionLetter {
+    pub fn event_id(&self) -> String {
+        format!("ID110110{}{:02}", self.access_key, self.sequence)
+    }
+
+    pub fn to_xml(
+        &self,
+        environment: SefazEnvironment,
+        batch_id: &str,
+    ) -> Result<String, NfeError> {
+        self.validate()?;
+        let det_evento = format!(
+            "<detEvento versao=\"1.00\"><descEvento>Carta de Correcao</descEvento><xCorrecao>{}</xCorrecao><xCondUso>{CCE_USAGE_CONDITIONS}</xCondUso></detEvento>",
+            xml_escape(&self.correction),
+        );
+        build_event_batch_xml(
+            environment,
+            batch_id,
+            &self.event_id(),
+            &self.c_uf,
+            &self.author,
+            &self.access_key,
+            &self.occurred_at,
+            "110110",
+            self.sequence,
+            &det_evento,
+        )
+    }
+
+    fn validate(&self) -> Result<(), NfeError> {
+        if !valid_state_code(&self.c_uf)
+            || !valid_nfe_model55_key(&self.access_key)
+            || self.access_key.get(0..2) != Some(self.c_uf.as_str())
+            || !valid_issuer_author_for_key(&self.author, &self.access_key)
+            || !(1..=20).contains(&self.sequence)
+            || !valid_event_datetime(&self.occurred_at)
+            || !valid_tstring(&self.correction, 15, 1000)
+        {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(())
+    }
+}
+
+impl NfeRecipientManifestation {
+    pub fn event_id(&self) -> String {
+        format!(
+            "ID{}{}{:02}",
+            self.kind.code(),
+            self.access_key,
+            self.sequence
+        )
+    }
+
+    pub fn to_xml(
+        &self,
+        environment: SefazEnvironment,
+        batch_id: &str,
+    ) -> Result<String, NfeError> {
+        self.validate()?;
+        let x_just_xml = self
+            .justification
+            .as_deref()
+            .map(|text| format!("<xJust>{}</xJust>", xml_escape(text)))
+            .unwrap_or_default();
+        let det_evento = format!(
+            "<detEvento versao=\"1.00\"><descEvento>{}</descEvento>{}</detEvento>",
+            self.kind.description(),
+            x_just_xml,
+        );
+        build_event_batch_xml(
+            environment,
+            batch_id,
+            &self.event_id(),
+            "91",
+            &self.author,
+            &self.access_key,
+            &self.occurred_at,
+            self.kind.code(),
+            self.sequence,
+            &det_evento,
+        )
+    }
+
+    fn validate(&self) -> Result<(), NfeError> {
+        self.author.validate()?;
+        if !valid_nfe_model55_key(&self.access_key)
+            || !(1..=2).contains(&self.sequence)
+            || !valid_event_datetime(&self.occurred_at)
+        {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        let valid_justification_for_kind = match (self.kind, self.justification.as_deref()) {
+            (NfeManifestationKind::Confirmation | NfeManifestationKind::Awareness, None) => true,
+            (NfeManifestationKind::Confirmation | NfeManifestationKind::Awareness, Some(_)) => {
+                false
+            }
+            (NfeManifestationKind::UnknownOperation, None) => true,
+            (NfeManifestationKind::UnknownOperation, Some(text)) => valid_justification(text),
+            (NfeManifestationKind::OperationNotPerformed, Some(text)) => valid_justification(text),
+            (NfeManifestationKind::OperationNotPerformed, None) => false,
+        };
+        if !valid_justification_for_kind {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(())
+    }
+}
+
+fn valid_nfe_model55_key(access_key: &str) -> bool {
+    crate::util::validar_chave(access_key) && access_key.get(20..22) == Some("55")
+}
+
+fn valid_issuer_author_for_key(author: &NfeEventAuthor, access_key: &str) -> bool {
+    if author.validate().is_err() {
+        return false;
+    }
+    let series = crate::util::extrair_serie_chave_acesso(access_key);
+    let is_cpf_series = (910..=969).contains(&series);
+    match author {
+        NfeEventAuthor::Cnpj(cnpj) => !is_cpf_series && access_key.get(6..14) == cnpj.get(0..8),
+        NfeEventAuthor::Cpf(cpf) => {
+            is_cpf_series
+                && access_key.get(6..9) == Some("000")
+                && access_key.get(9..20) == Some(cpf.as_str())
+        }
+    }
+}
+
+fn valid_organ_code(code: &str) -> bool {
+    valid_state_code(code) || matches!(code, "90" | "91" | "92")
 }
 
 fn valid_state_code(code: &str) -> bool {
@@ -988,6 +1282,14 @@ fn valid_authorization_protocol(value: &str) -> bool {
 }
 
 fn valid_event_datetime(value: &str) -> bool {
+    valid_datetime_utc_with_neg_offset(value, 11)
+}
+
+fn valid_ret_event_datetime(value: &str) -> bool {
+    valid_datetime_utc_with_neg_offset(value, 12)
+}
+
+fn valid_datetime_utc_with_neg_offset(value: &str, max_negative_offset: u8) -> bool {
     let bytes = value.as_bytes();
     if !value.is_ascii()
         || bytes.len() != 25
@@ -1011,14 +1313,17 @@ fn valid_event_datetime(value: &str) -> bool {
     ) else {
         return false;
     };
-    // TDateTimeUTC uses seconds and whole-hour offsets from -11:00 to +12:00.
+    let Some(offset_hours) = value[20..22].parse::<u8>().ok() else {
+        return false;
+    };
+    // TDateTimeUTC uses whole-hour offsets; dhRegEvento in leiauteEvento permits -12:00..=+12:00.
     hour <= 23
         && minute <= 59
         && second <= 59
         && &value[22..] == ":00"
         && match bytes[19] {
-            b'+' => &value[20..22] <= "12",
-            b'-' => &value[20..22] <= "11",
+            b'+' => offset_hours <= 12,
+            b'-' => offset_hours <= max_negative_offset,
             _ => false,
         }
 }
@@ -1186,6 +1491,70 @@ impl SefazResponse {
     /// descompactando cada `docZip` em XML UTF-8, ou SOAP Fault.
     pub fn parse_dist_dfe(&self) -> Result<NfeDistDfeResult, NfeError> {
         parse_dist_dfe_response(self)
+    }
+
+    /// Interpreta e valida integralmente o retorno `retEnvEvento` v1.00
+    /// (`NFeRecepcaoEvento4`) ou SOAP Fault.
+    pub fn parse_event_reception(&self) -> Result<NfeEventBatchResult, NfeError> {
+        parse_event_reception_response(self)
+    }
+}
+
+/// Resultado individual (`retEvento/infEvento`) em `retEnvEvento` v1.00.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeEventItemResult {
+    pub version: String,
+    pub event_id: Option<String>,
+    pub tp_amb: String,
+    pub ver_aplic: String,
+    pub c_orgao: String,
+    pub c_stat: String,
+    pub x_motivo: String,
+    pub access_key: Option<String>,
+    pub tp_evento: Option<String>,
+    pub x_evento: Option<String>,
+    pub sequence: Option<u8>,
+    pub c_orgao_autor: Option<String>,
+    pub dest_cnpj: Option<String>,
+    pub dest_cpf: Option<String>,
+    pub email_dest: Option<String>,
+    pub registered_at: String,
+    pub protocol: Option<String>,
+    pub signed: bool,
+}
+
+impl NfeEventItemResult {
+    /// Indica se o evento foi registrado (`cStat == "135"` ou `"136"`).
+    pub fn is_registered(&self) -> bool {
+        matches!(self.c_stat.as_str(), "135" | "136")
+    }
+}
+
+/// Resultado tipado e validado de `NFeRecepcaoEvento4` (`retEnvEvento` v1.00)
+/// ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeEventBatchResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub batch_id: Option<String>,
+    pub tp_amb: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub c_orgao: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub items: Vec<NfeEventItemResult>,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeEventBatchResult {
+    /// Indica se o lote de eventos foi processado (`cStat == "128"`, sem SOAP Fault).
+    pub fn is_batch_processed(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("128")
+    }
+
+    pub fn first_item(&self) -> Option<&NfeEventItemResult> {
+        self.items.first()
     }
 }
 
@@ -2054,6 +2423,329 @@ fn decode_doc_zip(
     }
     Ok(NfeDistDfeDocument { nsu, schema, xml })
 }
+
+fn parse_event_reception_response(
+    response: &SefazResponse,
+) -> Result<NfeEventBatchResult, NfeError> {
+    parse_soap_body(
+        response,
+        SefazService::EventReception,
+        |fault| NfeEventBatchResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            batch_id: None,
+            tp_amb: None,
+            ver_aplic: None,
+            c_orgao: None,
+            c_stat: None,
+            x_motivo: None,
+            items: Vec::new(),
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "1.00")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            const EXPECTED_FIELDS: [&str; 7] = [
+                "idLote",
+                "tpAmb",
+                "verAplic",
+                "cOrgao",
+                "cStat",
+                "xMotivo",
+                "retEvento",
+            ];
+            let mut values: [Option<String>; 6] = [const { None }; 6];
+            let mut items = Vec::new();
+            let mut last_idx: Option<usize> = None;
+
+            for child in root.children().filter(|n| n.is_element()) {
+                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                let idx = EXPECTED_FIELDS
+                    .iter()
+                    .position(|name| *name == child.tag_name().name())
+                    .ok_or(NfeError::InvalidSefazResponse)?;
+                if idx == 6 {
+                    if last_idx.is_some_and(|prev| prev > 6) || items.len() >= 20 {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    last_idx = Some(6);
+                    items.push(parse_event_item(child, response.environment)?);
+                } else {
+                    if last_idx.is_some_and(|prev| idx <= prev) {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    last_idx = Some(idx);
+                    values[idx] = Some(child.text().unwrap_or("").to_owned());
+                }
+            }
+
+            let [batch_id, tp_amb, ver_aplic, c_orgao, c_stat, x_motivo] = values;
+            let batch_id = batch_id
+                .filter(|v| valid_numeric_identifier(v, 15))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let tp_amb = tp_amb.ok_or(NfeError::InvalidSefazResponse)?;
+            if !matches!(tp_amb.as_str(), "1" | "2") {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            if tp_amb != response.environment.tp_amb() {
+                return Err(NfeError::SefazEnvironmentMismatch);
+            }
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_orgao = c_orgao
+                .filter(|v| valid_organ_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| (3..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            Ok(NfeEventBatchResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                batch_id: Some(batch_id),
+                tp_amb: Some(tp_amb),
+                ver_aplic: Some(ver_aplic),
+                c_orgao: Some(c_orgao),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                items,
+                soap_fault: None,
+            })
+        },
+    )
+}
+
+fn parse_event_item(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
+    environment: SefazEnvironment,
+) -> Result<NfeEventItemResult, NfeError> {
+    const XMLDSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
+    let version = node
+        .attribute("versao")
+        .filter(|v| *v == "1.00")
+        .map(str::to_owned)
+        .ok_or(NfeError::InvalidSefazResponse)?;
+
+    let mut inf_evento = None;
+    let mut signed = false;
+    for child in node.children().filter(|n| n.is_element()) {
+        if child.tag_name().name() == "infEvento"
+            && child.tag_name().namespace() == Some(NFE_NAMESPACE)
+        {
+            if inf_evento.is_some() || signed {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            inf_evento = Some(child);
+        } else if child.tag_name().name() == "Signature"
+            && child.tag_name().namespace() == Some(XMLDSIG_NS)
+        {
+            if inf_evento.is_none() || signed {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            signed = true;
+        } else {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+    }
+    let inf = inf_evento.ok_or(NfeError::InvalidSefazResponse)?;
+
+    let event_id = match inf.attribute("Id") {
+        Some(id) => {
+            let digits = id
+                .strip_prefix("ID")
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if digits.len() != 15 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            Some(id.to_owned())
+        }
+        None => None,
+    };
+
+    const INF_FIELDS: [&str; 14] = [
+        "tpAmb",
+        "verAplic",
+        "cOrgao",
+        "cStat",
+        "xMotivo",
+        "chNFe",
+        "tpEvento",
+        "xEvento",
+        "nSeqEvento",
+        "cOrgaoAutor",
+        "__DEST__",
+        "emailDest",
+        "dhRegEvento",
+        "nProt",
+    ];
+    let mut values: [Option<String>; 14] = [const { None }; 14];
+    let mut dest_cnpj = None;
+    let mut dest_cpf = None;
+    let mut last_idx: Option<usize> = None;
+
+    for child in inf.children().filter(|n| n.is_element()) {
+        if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        let name = child.tag_name().name();
+        let idx = match name {
+            "CNPJDest" | "CPFDest" => 10,
+            _ => INF_FIELDS
+                .iter()
+                .position(|field| *field == name)
+                .ok_or(NfeError::InvalidSefazResponse)?,
+        };
+        if last_idx.is_some_and(|prev| idx <= prev) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        last_idx = Some(idx);
+        let text = child.text().unwrap_or("").to_owned();
+        match name {
+            "CNPJDest" => {
+                if !text.is_empty() && !valid_t_cnpj_var(&text) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                dest_cnpj = Some(text);
+            }
+            "CPFDest" => {
+                if text.len() != 11 || !text.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                dest_cpf = Some(text);
+            }
+            _ => values[idx] = Some(text),
+        }
+    }
+
+    let tp_amb = values[0].take().ok_or(NfeError::InvalidSefazResponse)?;
+    if !matches!(tp_amb.as_str(), "1" | "2") {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    if tp_amb != environment.tp_amb() {
+        return Err(NfeError::SefazEnvironmentMismatch);
+    }
+    let ver_aplic = values[1]
+        .take()
+        .filter(|v| valid_tstring(v, 1, 20))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let c_orgao = values[2]
+        .take()
+        .filter(|v| valid_organ_code(v))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let c_stat = values[3]
+        .take()
+        .filter(|v| (3..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let x_motivo = values[4]
+        .take()
+        .filter(|v| valid_tstring(v, 1, 255))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+
+    let access_key = values[5].take();
+    if let Some(ref key) = access_key {
+        let kb = key.as_bytes();
+        if kb.len() != 44
+            || !kb[..6].iter().all(u8::is_ascii_digit)
+            || !kb[6..18]
+                .iter()
+                .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+            || !kb[18..].iter().all(u8::is_ascii_digit)
+        {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+    }
+
+    let tp_evento = values[6].take();
+    if tp_evento
+        .as_deref()
+        .is_some_and(|v| v.len() != 6 || !v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+
+    let x_evento = values[7].take();
+    if x_evento
+        .as_deref()
+        .is_some_and(|v| !valid_tstring(v, 5, 60))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+
+    let sequence = match values[8].take() {
+        Some(raw) => {
+            let parsed = raw
+                .parse::<u8>()
+                .map_err(|_| NfeError::InvalidSefazResponse)?;
+            if !(1..=99).contains(&parsed) || raw.starts_with('0') {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let c_orgao_autor = values[9].take();
+    if c_orgao_autor
+        .as_deref()
+        .is_some_and(|v| !valid_organ_code(v))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+
+    let email_dest = values[11].take();
+    if email_dest
+        .as_deref()
+        .is_some_and(|v| !valid_tstring(v, 1, 60))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+
+    let registered_at = values[12]
+        .take()
+        .filter(|v| valid_ret_event_datetime(v))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+
+    let protocol = values[13].take();
+    if protocol
+        .as_deref()
+        .is_some_and(|v| !matches!(v.len(), 15 | 17) || !v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+
+    Ok(NfeEventItemResult {
+        version,
+        event_id,
+        tp_amb,
+        ver_aplic,
+        c_orgao,
+        c_stat,
+        x_motivo,
+        access_key,
+        tp_evento,
+        x_evento,
+        sequence,
+        c_orgao_autor,
+        dest_cnpj,
+        dest_cpf,
+        email_dest,
+        registered_at,
+        protocol,
+        signed,
+    })
+}
 fn result_from_node(
     root: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
     service: SefazService,
@@ -2322,7 +3014,7 @@ pub(crate) mod tests {
             let (result_root, root_attrs, include_tp_amb, status_xml) = if request
                 .contains("<envEvento")
             {
-                ("retEnvEvento", "", true, "<cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><nProt>135260000000003</nProt></infEvento></retEvento>")
+                ("retEnvEvento", " versao=\"1.00\"", false, "<idLote>000000000000001</idLote><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cOrgao>35</cOrgao><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><tpEvento>110111</tpEvento><xEvento>Cancelamento homologado</xEvento><nSeqEvento>1</nSeqEvento><dhRegEvento>2026-12-01T12:00:00-03:00</dhRegEvento><nProt>135260000000003</nProt></infEvento></retEvento>")
             } else if request.contains("<inutNFe") {
                 ("retInutNFe", "", true, "<infInut><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>102</cStat><xMotivo>Inutilizacao homologada</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut>")
             } else if request.contains("<consStatServ") {
@@ -3558,6 +4250,625 @@ pub(crate) mod tests {
                 Err(NfeError::InvalidSefazResponse),
                 "expected rejection for payload={bad_payload}"
             );
+        }
+    }
+
+    #[test]
+    fn correction_letter_is_signed_validated_and_processed_over_local_mtls() {
+        let access_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let ret_xml = format!(
+            "<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>000000000000002</idLote><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cOrgao>35</cOrgao><cStat>135</cStat><xMotivo>Evento registrado e vinculado a NF-e</xMotivo><chNFe>{access_key}</chNFe><tpEvento>110110</tpEvento><xEvento>Carta de Correcao registrada</xEvento><nSeqEvento>2</nSeqEvento><dhRegEvento>2026-12-02T11:00:00-03:00</dhRegEvento><nProt>135260000000009</nProt></infEvento></retEvento></retEnvEvento>"
+        );
+        for (schema, xml) in [
+            (
+                "Evento_NFe_PL_010d_v1.03/retEnvEvento_v1.00.xsd",
+                ret_xml.as_str(),
+            ),
+            ("Evento_CCe_PL_v1.01/retEnvCCe_v1.00.xsd", ret_xml.as_str()),
+        ] {
+            let res = super::super::tests::validate_test_xsd(xml, schema);
+            assert!(
+                res.status.success(),
+                "{schema}: {}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+        }
+
+        let ret_clone = ret_xml.clone();
+        let (client, server) = local_mtls_client_with_responder(move |_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{ret_clone}</nfeResultMsg></s:Body></s:Envelope>"
+            )
+        });
+        let letter = NfeCorrectionLetter {
+            c_uf: "35".into(),
+            author: NfeEventAuthor::Cnpj("11222333000262".into()),
+            access_key: access_key.clone(),
+            sequence: 2,
+            occurred_at: "2026-12-02T10:59:00-03:00".into(),
+            correction: "Correcao do endereco de entrega para Rua Nova 200".into(),
+        };
+        let result = client
+            .send_correction_letter("000000000000002", &letter)
+            .unwrap();
+        let request = server.join().unwrap();
+
+        assert!(result.is_batch_processed());
+        assert_eq!(result.batch_id.as_deref(), Some("000000000000002"));
+        let item = result.first_item().unwrap();
+        assert!(item.is_registered());
+        assert_eq!(item.tp_evento.as_deref(), Some("110110"));
+        assert_eq!(item.sequence, Some(2));
+        assert_eq!(item.protocol.as_deref(), Some("135260000000009"));
+        assert!(request.contains("NFeRecepcaoEvento4/nfeRecepcaoEvento"));
+        assert!(request.contains("<tpEvento>110110</tpEvento>"));
+        assert!(request.contains("<nSeqEvento>2</nSeqEvento>"));
+        assert!(request.contains("<descEvento>Carta de Correcao</descEvento>"));
+        assert!(request.contains("<xCondUso>A Carta de Correcao e disciplinada"));
+
+        let soap_request = request.split_once("\r\n\r\n").unwrap().1;
+        let soap = ua_cryptography_xml_c14n::roxmltree::Document::parse(soap_request).unwrap();
+        let batch = soap
+            .root_element()
+            .first_element_child()
+            .unwrap()
+            .first_element_child()
+            .unwrap()
+            .first_element_child()
+            .unwrap();
+        assert!(batch.has_tag_name((NFE_NAMESPACE, "envEvento")));
+        let batch_xml = &soap_request[batch.range()];
+        let event = batch
+            .children()
+            .find(|node| node.has_tag_name((NFE_NAMESPACE, "evento")))
+            .unwrap();
+        let detail = event
+            .descendants()
+            .find(|node| node.has_tag_name((NFE_NAMESPACE, "detEvento")))
+            .unwrap();
+        let with_namespace = |node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
+            let tag = format!("<{} ", node.tag_name().name());
+            soap_request[node.range()].replacen(
+                &tag,
+                &format!("{tag}xmlns=\"{NFE_NAMESPACE}\" "),
+                1,
+            )
+        };
+        let standalone_event = with_namespace(event);
+        let standalone_detail = with_namespace(detail);
+        for (schema, xml) in [
+            ("Evento_CCe_PL_v1.01/envCCe_v1.00.xsd", batch_xml),
+            (
+                "Evento_CCe_PL_v1.01/CCe_v1.00.xsd",
+                standalone_event.as_str(),
+            ),
+            (
+                "Evento_CCe_PL_v1.01/e110110_v1.00.xsd",
+                standalone_detail.as_str(),
+            ),
+        ] {
+            let schema_result = super::super::tests::validate_test_xsd(xml, schema);
+            assert!(
+                schema_result.status.success(),
+                "{schema}: {}",
+                String::from_utf8_lossy(&schema_result.stderr)
+            );
+        }
+
+        for xml in [batch_xml, soap_request] {
+            let (valid, output) = independent_event_signature_check(xml);
+            assert!(valid, "independent verifier: {output}");
+        }
+
+        let tampered_xml = batch_xml.replace("Rua Nova 200", "Rua Alterada 999");
+        assert!(super::super::tests::validate_test_xsd(
+            &tampered_xml,
+            "Evento_CCe_PL_v1.01/envCCe_v1.00.xsd",
+        )
+        .status
+        .success());
+        assert!(!independent_event_signature_check(&tampered_xml).0);
+
+        // NF-e emitida por produtor rural pessoa física (série 910) assinada com CPF
+        let cpf_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "00052998224725",
+            55,
+            910,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let cpf_letter = NfeCorrectionLetter {
+            c_uf: "35".into(),
+            author: NfeEventAuthor::Cpf("52998224725".into()),
+            access_key: cpf_key,
+            sequence: 20,
+            occurred_at: "2026-12-02T10:59:00-03:00".into(),
+            correction: "Ajuste de observacao complementar do produtor".into(),
+        };
+        let cpf_unsigned = cpf_letter
+            .to_xml(SefazEnvironment::Homologation, "10")
+            .unwrap();
+        assert!(cpf_unsigned.contains("<CPF>52998224725</CPF>"));
+        assert!(cpf_unsigned.contains("<nSeqEvento>20</nSeqEvento>"));
+        let identity = A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).unwrap();
+        let cpf_signed = super::super::signature::sign_xml_fragment(
+            &cpf_unsigned,
+            "infEvento",
+            &cpf_letter.event_id(),
+            &identity.signing_key,
+            &identity.certificate_der,
+        )
+        .unwrap();
+        let cpf_xsd = super::super::tests::validate_test_xsd(
+            &cpf_signed,
+            "Evento_CCe_PL_v1.01/envCCe_v1.00.xsd",
+        );
+        assert!(
+            cpf_xsd.status.success(),
+            "{}",
+            String::from_utf8_lossy(&cpf_xsd.stderr)
+        );
+    }
+
+    #[test]
+    fn correction_letter_rejects_invalid_contracts() {
+        let nfe_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let nfce_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            65,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let valid = NfeCorrectionLetter {
+            c_uf: "35".into(),
+            author: NfeEventAuthor::Cnpj("11222333000181".into()),
+            access_key: nfe_key.clone(),
+            sequence: 1,
+            occurred_at: "2026-12-02T10:59:00-03:00".into(),
+            correction: "Correcao valida de dados adicionais".into(),
+        };
+        assert!(valid.to_xml(SefazEnvironment::Homologation, "1").is_ok());
+
+        for mut invalid in [
+            NfeCorrectionLetter {
+                access_key: nfce_key,
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                c_uf: "33".into(),
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                author: NfeEventAuthor::Cnpj("99888777000100".into()),
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                author: NfeEventAuthor::Cpf("52998224725".into()),
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                sequence: 0,
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                sequence: 21,
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                correction: "curta".into(),
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                correction: "a".repeat(1001),
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                correction: " Correcao com espaco inicial".into(),
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                correction: "Correcao com simbolo invalido ✓".into(),
+                ..valid.clone()
+            },
+            NfeCorrectionLetter {
+                occurred_at: "2026-12-02T10:59:00Z".into(),
+                ..valid.clone()
+            },
+        ] {
+            assert_eq!(
+                invalid.to_xml(SefazEnvironment::Homologation, "1"),
+                Err(NfeError::InvalidSefazRequest)
+            );
+            invalid.sequence = 1;
+        }
+        assert_eq!(
+            valid.to_xml(SefazEnvironment::Homologation, "bad"),
+            Err(NfeError::InvalidSefazRequest)
+        );
+    }
+
+    #[test]
+    fn manifestation_all_kinds_are_signed_validated_and_processed_over_local_mtls() {
+        let issuer_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let identity = A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).unwrap();
+
+        let cases = [
+            (
+                NfeManifestationKind::Confirmation,
+                NfeEventAuthor::Cnpj("99888777000100".into()),
+                1u8,
+                None,
+                "e210200_v1.00.xsd",
+                "Confirmacao da Operacao registrada",
+            ),
+            (
+                NfeManifestationKind::Awareness,
+                NfeEventAuthor::Cpf("52998224725".into()),
+                1u8,
+                None,
+                "e210210_v1.00.xsd",
+                "Ciencia da Operacao registrada",
+            ),
+            (
+                NfeManifestationKind::UnknownOperation,
+                NfeEventAuthor::Cnpj("99888777000100".into()),
+                1u8,
+                None,
+                "e210220_v1.00.xsd",
+                "Desconhecimento da Operacao registrada",
+            ),
+            (
+                NfeManifestationKind::UnknownOperation,
+                NfeEventAuthor::Cnpj("99888777000100".into()),
+                2u8,
+                Some("Destinatario desconhece a operacao comercial"),
+                "e210220_v1.00.xsd",
+                "Desconhecimento da Operacao registrada",
+            ),
+            (
+                NfeManifestationKind::OperationNotPerformed,
+                NfeEventAuthor::Cnpj("99888777000100".into()),
+                2u8,
+                Some("Mercadoria recusada no ato da entrega por divergencia"),
+                "e210240_v1.00.xsd",
+                "Operacao nao Realizada registrada",
+            ),
+        ];
+
+        for (kind, author, sequence, justification, detail_xsd, x_evento) in cases {
+            let manifestation = NfeRecipientManifestation {
+                kind,
+                author,
+                access_key: issuer_key.clone(),
+                sequence,
+                occurred_at: "2026-12-02T11:10:00-03:00".into(),
+                justification: justification.map(str::to_owned),
+            };
+            let unsigned = manifestation
+                .to_xml(SefazEnvironment::Homologation, "15")
+                .unwrap();
+            let signed = super::super::signature::sign_xml_fragment(
+                &unsigned,
+                "infEvento",
+                &manifestation.event_id(),
+                &identity.signing_key,
+                &identity.certificate_der,
+            )
+            .unwrap();
+            let doc = ua_cryptography_xml_c14n::roxmltree::Document::parse(&signed).unwrap();
+            let event = doc
+                .root_element()
+                .children()
+                .find(|n| n.has_tag_name((NFE_NAMESPACE, "evento")))
+                .unwrap();
+            let detail = event
+                .descendants()
+                .find(|n| n.has_tag_name((NFE_NAMESPACE, "detEvento")))
+                .unwrap();
+            let with_namespace = |node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
+                let tag = format!("<{} ", node.tag_name().name());
+                signed[node.range()].replacen(&tag, &format!("{tag}xmlns=\"{NFE_NAMESPACE}\" "), 1)
+            };
+            let standalone_event = with_namespace(event);
+            let standalone_detail = with_namespace(detail);
+            for (schema, xml) in [
+                (
+                    "Evento_Manifestacao_PL_v1.01/envConfRecebto_v1.00.xsd",
+                    signed.as_str(),
+                ),
+                (
+                    "Evento_Manifestacao_PL_v1.01/confRecebto_v1.00.xsd",
+                    standalone_event.as_str(),
+                ),
+                (
+                    &format!("Evento_Manifestacao_PL_v1.01/{detail_xsd}"),
+                    standalone_detail.as_str(),
+                ),
+            ] {
+                let res = super::super::tests::validate_test_xsd(xml, schema);
+                assert!(
+                    res.status.success(),
+                    "{schema}: {}",
+                    String::from_utf8_lossy(&res.stderr)
+                );
+            }
+            let (valid, out) = independent_event_signature_check(&signed);
+            assert!(valid, "signature check failed: {out}");
+
+            if kind == NfeManifestationKind::OperationNotPerformed {
+                let ret_xml = format!(
+                    "<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>15</idLote><tpAmb>2</tpAmb><verAplic>AN_EVENTO_1.0</verAplic><cOrgao>91</cOrgao><cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>AN_EVENTO_1.0</verAplic><cOrgao>91</cOrgao><cStat>135</cStat><xMotivo>Evento registrado e vinculado a NF-e</xMotivo><chNFe>{issuer_key}</chNFe><tpEvento>{}</tpEvento><xEvento>{x_evento}</xEvento><nSeqEvento>{sequence}</nSeqEvento><dhRegEvento>2026-12-02T11:11:00-03:00</dhRegEvento><nProt>891260000000001</nProt></infEvento></retEvento></retEnvEvento>",
+                    kind.code()
+                );
+                let ret_check = super::super::tests::validate_test_xsd(
+                    &ret_xml,
+                    "Evento_NFe_PL_010d_v1.03/retEnvEvento_v1.00.xsd",
+                );
+                assert!(
+                    ret_check.status.success(),
+                    "retEnvEvento_v1.00.xsd: {}",
+                    String::from_utf8_lossy(&ret_check.stderr)
+                );
+                let ret_clone = ret_xml.clone();
+                let (client, server) = local_mtls_client_with_responder(move |_| {
+                    format!(
+                        "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{ret_clone}</nfeResultMsg></s:Body></s:Envelope>"
+                    )
+                });
+                let batch = client.send_manifestation("15", &manifestation).unwrap();
+                let wire = server.join().unwrap();
+                assert!(batch.is_batch_processed());
+                assert_eq!(batch.c_orgao.as_deref(), Some("91"));
+                let item = batch.first_item().unwrap();
+                assert!(item.is_registered());
+                assert_eq!(item.tp_evento.as_deref(), Some("210240"));
+                assert_eq!(item.sequence, Some(2));
+                assert!(wire.contains("<cOrgao>91</cOrgao>"));
+                assert!(wire.contains("<tpEvento>210240</tpEvento>"));
+                assert!(wire.contains("<descEvento>Operacao nao Realizada</descEvento>"));
+                assert!(wire.contains(
+                    "<xJust>Mercadoria recusada no ato da entrega por divergencia</xJust>"
+                ));
+                let soap_req = wire.split_once("\r\n\r\n").unwrap().1;
+                let (soap_valid, soap_out) = independent_event_signature_check(soap_req);
+                assert!(soap_valid, "{soap_out}");
+                let tampered = signed.replacen("Mercadoria recusada", "Mercadoria devolvida", 1);
+                assert!(!independent_event_signature_check(&tampered).0);
+            }
+        }
+    }
+
+    #[test]
+    fn manifestation_rejects_invalid_contracts() {
+        let key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            55,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let nfce_key = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "11222333000181",
+            65,
+            1,
+            1,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        let base = NfeRecipientManifestation {
+            kind: NfeManifestationKind::Confirmation,
+            author: NfeEventAuthor::Cnpj("99888777000100".into()),
+            access_key: key,
+            sequence: 1,
+            occurred_at: "2026-12-02T11:10:00-03:00".into(),
+            justification: None,
+        };
+        assert!(base.to_xml(SefazEnvironment::Homologation, "1").is_ok());
+
+        for bad in [
+            NfeRecipientManifestation {
+                access_key: nfce_key,
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                sequence: 0,
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                sequence: 3,
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                kind: NfeManifestationKind::Confirmation,
+                justification: Some("Justificativa indevida para confirmacao".into()),
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                kind: NfeManifestationKind::Awareness,
+                justification: Some("Justificativa indevida para ciencia".into()),
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                kind: NfeManifestationKind::OperationNotPerformed,
+                justification: None,
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                kind: NfeManifestationKind::OperationNotPerformed,
+                justification: Some("curta".into()),
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                kind: NfeManifestationKind::UnknownOperation,
+                justification: Some("curta".into()),
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                author: NfeEventAuthor::Cnpj("12345678000100".into()),
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                author: NfeEventAuthor::Cpf("11111111111".into()),
+                ..base.clone()
+            },
+            NfeRecipientManifestation {
+                occurred_at: "2026-12-02T11:10:00".into(),
+                ..base.clone()
+            },
+        ] {
+            assert_eq!(
+                bad.to_xml(SefazEnvironment::Homologation, "1"),
+                Err(NfeError::InvalidSefazRequest)
+            );
+        }
+    }
+
+    #[test]
+    fn event_return_parser_validates_against_ret_env_evento_xsd_contract() {
+        let key = "35261111222333000181550010000000011123456784";
+        let wrap = |inner: &str| {
+            SefazResponse {
+                environment: SefazEnvironment::Homologation,
+                status: 200,
+                body: format!(
+                    "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{inner}</nfeResultMsg></s:Body></s:Envelope>"
+                ),
+            }
+        };
+
+        let multi_ret = format!(
+            "<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP_EVENTOS_PL100</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento versao=\"1.00\"><infEvento Id=\"ID135260000000011\"><tpAmb>2</tpAmb><verAplic>SP_EVENTOS_PL100</verAplic><cOrgao>35</cOrgao><cStat>135</cStat><xMotivo>Evento registrado e vinculado a NF-e</xMotivo><chNFe>{key}</chNFe><tpEvento>110110</tpEvento><xEvento>Carta de Correcao registrada</xEvento><nSeqEvento>1</nSeqEvento><cOrgaoAutor>35</cOrgaoAutor><CNPJDest>12ABC34501DE35</CNPJDest><emailDest>dest@example.com</emailDest><dhRegEvento>2026-12-02T12:00:00-03:00</dhRegEvento><nProt>13526000000001101</nProt></infEvento></retEvento><retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>SP_EVENTOS_PL100</verAplic><cOrgao>35</cOrgao><cStat>573</cStat><xMotivo>Rejeicao: Duplicidade de Evento</xMotivo><chNFe>{key}</chNFe><tpEvento>110110</tpEvento><nSeqEvento>2</nSeqEvento><CPFDest>52998224725</CPFDest><dhRegEvento>2026-12-02T12:00:01-03:00</dhRegEvento></infEvento></retEvento></retEnvEvento>"
+        );
+        let xsd_res = super::super::tests::validate_test_xsd(
+            &multi_ret,
+            "Evento_NFe_PL_010d_v1.03/retEnvEvento_v1.00.xsd",
+        );
+        assert!(
+            xsd_res.status.success(),
+            "{}",
+            String::from_utf8_lossy(&xsd_res.stderr)
+        );
+
+        let parsed = wrap(&multi_ret).parse_event_reception().unwrap();
+        assert!(parsed.is_batch_processed());
+        assert_eq!(parsed.items.len(), 2);
+        assert!(parsed.items[0].is_registered());
+        assert_eq!(
+            parsed.items[0].event_id.as_deref(),
+            Some("ID135260000000011")
+        );
+        assert_eq!(parsed.items[0].dest_cnpj.as_deref(), Some("12ABC34501DE35"));
+        assert_eq!(
+            parsed.items[0].protocol.as_deref(),
+            Some("13526000000001101")
+        );
+        assert!(!parsed.items[1].is_registered());
+        assert_eq!(parsed.items[1].c_stat, "573");
+        assert_eq!(parsed.items[1].dest_cpf.as_deref(), Some("52998224725"));
+
+        // Rejeição de lote sem itens retEvento (minOccurs = 0)
+        let batch_rejection = format!(
+            "<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP_EVENTOS_PL100</verAplic><cOrgao>91</cOrgao><cStat>215</cStat><xMotivo>Rejeicao: Falha no schema XML</xMotivo></retEnvEvento>"
+        );
+        let batch_rej_xsd = super::super::tests::validate_test_xsd(
+            &batch_rejection,
+            "Evento_NFe_PL_010d_v1.03/retEnvEvento_v1.00.xsd",
+        );
+        assert!(
+            batch_rej_xsd.status.success(),
+            "{}",
+            String::from_utf8_lossy(&batch_rej_xsd.stderr)
+        );
+        let parsed_rej = wrap(&batch_rejection).parse_event_reception().unwrap();
+        assert!(!parsed_rej.is_batch_processed());
+        assert!(parsed_rej.items.is_empty());
+
+        let env_mismatch = format!(
+            "<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>1</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo></retEnvEvento>"
+        );
+        assert_eq!(
+            wrap(&env_mismatch).parse_event_reception(),
+            Err(NfeError::SefazEnvironmentMismatch)
+        );
+
+        let too_many_items = format!(
+            "<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo>{}</retEnvEvento>",
+            "<retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>135</cStat><xMotivo>Ok</xMotivo><dhRegEvento>2026-12-02T12:00:00-03:00</dhRegEvento></infEvento></retEvento>".repeat(21)
+        );
+        for bad_payload in [
+            too_many_items,
+            format!("<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo></retEnvEvento>"),
+            format!("<retEnvEvento xmlns=\"urn:attacker\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo></retEnvEvento>"),
+            format!("<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><tpAmb>2</tpAmb><idLote>42</idLote><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo></retEnvEvento>"),
+            format!("<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>99</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo></retEnvEvento>"),
+            format!("<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo><retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>135</cStat><xMotivo>Ok</xMotivo><CNPJDest>11222333000181</CNPJDest><CPFDest>52998224725</CPFDest><dhRegEvento>2026-12-02T12:00:00-03:00</dhRegEvento></infEvento></retEvento></retEnvEvento>"),
+            format!("<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo><retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>135</cStat><xMotivo>Ok</xMotivo><nSeqEvento>01</nSeqEvento><dhRegEvento>2026-12-02T12:00:00-03:00</dhRegEvento></infEvento></retEvento></retEnvEvento>"),
+            format!("<retEnvEvento xmlns=\"{NFE_NAMESPACE}\" versao=\"1.00\"><idLote>42</idLote><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>128</cStat><xMotivo>Ok</xMotivo><retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>SP</verAplic><cOrgao>35</cOrgao><cStat>135</cStat><xMotivo>Ok</xMotivo><dhRegEvento>2026-12-02T12:00:00Z</dhRegEvento></infEvento></retEvento></retEnvEvento>"),
+        ] {
+            assert_eq!(
+                wrap(&bad_payload).parse_event_reception(),
+                Err(NfeError::InvalidSefazResponse),
+                "expected rejection for payload={bad_payload}"
+            );
+            assert!(!super::super::tests::validate_test_xsd(
+                &bad_payload,
+                "Evento_NFe_PL_010d_v1.03/retEnvEvento_v1.00.xsd",
+            )
+            .status
+            .success());
         }
     }
 
