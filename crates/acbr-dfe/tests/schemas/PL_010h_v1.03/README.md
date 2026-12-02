@@ -14,7 +14,11 @@
 | DFeTiposBasicos_v1.00.xsd | 22CC19E1BB09808EC475D0AD830303699CBF167D630E57023F7D7F1E7C2CB1CC |
 | xmldsig-core-schema_v1.01.xsd | 78F924E7C9CBEB1E4BE900B3B1E7FAF2D901972635842980FD43DABB533C512B |
 | procNFe_v4.00.xsd | D61D15303F8CCF77E6E5D77A8153255A6906E0D00385DC5000DB19ED3BFA96E0 |
+| enviNFe_v4.00.xsd | 2ABFC6198ECE784E7A6A4BD1093002D1513D3DBECD4B51D9A207D4AE81FFC2EF |
+| retEnviNFe_v4.00.xsd | C905BC7690F9171A9183E868B6906EDF518A2142531B5977F05D38E7B6768299 |
+| consReciNFe_v4.00.xsd | CFF8456DB0A6FE1195543D731ED9563B0664DF2D6135EA77115DCD3069506B5A |
+| retConsReciNFe_v4.00.xsd | 90C5381A6468726CF63E3C8BF0593CBE8DCBF121D5C3A160DC987ADD3D88BE47 |
 
-`procNFe_v4.00.xsd` was retrieved on 2026-12-02 directly from SVRS (`https://dfe-portal.svrs.rs.gov.br/Schemas/PRNFE/procNFe_v4.00.xsd`) because `PL_010h_v1.03` defines `TNfeProc` in `leiauteNFe_v4.00.xsd` without re-publishing the `procNFe_v4.00.xsd` wrapper.
+`procNFe_v4.00.xsd`, `enviNFe_v4.00.xsd`, `retEnviNFe_v4.00.xsd`, `consReciNFe_v4.00.xsd` and `retConsReciNFe_v4.00.xsd` were retrieved on 2026-12-02 directly from SVRS (`https://dfe-portal.svrs.rs.gov.br/Schemas/PRNFE/<file>`) because `PL_010h_v1.03` defines `TNfeProc`, `TEnviNFe`, `TRetEnviNFe`, `TConsReciNFe` and `TRetConsReciNFe` in `leiauteNFe_v4.00.xsd` without re-publishing the top-level wrapper files.
 
 This is a pinned, locally reproducible mirror, not a live download during tests. Compare the version against the official portal before upgrading the bundle. The schemas validate XML structure and datatypes only; they do not establish fiscal-rule approval, certificate trust, SEFAZ acceptance, or full model coverage.

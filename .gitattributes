@@ -26,3 +26,6 @@ crates/acbr-dfe/tests/schemas/Evento_Manifestacao_PL_v1.01/*.xsd -text
 
 crates/acbr-dfe/tests/schemas/Evento_NFe_PL_010d_v1.03/*.xsd whitespace=-blank-at-eol
 crates/acbr-dfe/tests/schemas/Evento_NFe_PL_010d_v1.03/*.xsd -text
+
+crates/acbr-dfe/tests/schemas/Situacao_NFe_PL_010d_v1.03/*.xsd whitespace=-blank-at-eol
+crates/acbr-dfe/tests/schemas/Situacao_NFe_PL_010d_v1.03/*.xsd -text

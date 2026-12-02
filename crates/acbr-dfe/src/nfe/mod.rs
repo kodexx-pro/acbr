@@ -1485,6 +1485,42 @@ pub(crate) mod tests {
                 "PL_010h_v1.03/procNFe_v4.00.xsd",
                 "d61d15303f8ccf77e6e5d77a8153255a6906e0d00385dc5000db19ed3bfa96e0",
             ),
+            (
+                "PL_010h_v1.03/enviNFe_v4.00.xsd",
+                "2abfc6198ece784e7a6a4bd1093002d1513d3dbecd4b51d9a207d4ae81ffc2ef",
+            ),
+            (
+                "PL_010h_v1.03/retEnviNFe_v4.00.xsd",
+                "c905bc7690f9171a9183e868b6906edf518a2142531b5977f05d38e7b6768299",
+            ),
+            (
+                "PL_010h_v1.03/consReciNFe_v4.00.xsd",
+                "cff8456db0a6fe1195543d731ed9563b0664df2d6135ea77115dcd3069506b5a",
+            ),
+            (
+                "PL_010h_v1.03/retConsReciNFe_v4.00.xsd",
+                "90c5381a6468726cf63e3c8bf0593cbe8dcbf121d5c3a160dc987add3d88be47",
+            ),
+            (
+                "Situacao_NFe_PL_010d_v1.03/consSitNFe_v4.00.xsd",
+                "44d816a725553a0c53508be919629c9235b42c5d41c358a05be8fdf61945f5c1",
+            ),
+            (
+                "Situacao_NFe_PL_010d_v1.03/retConsSitNFe_v4.00.xsd",
+                "8b7188d6fe9e879ca057bfb68600746c7491d2e092e3dc5121a6cd5aa79272d5",
+            ),
+            (
+                "Situacao_NFe_PL_010d_v1.03/leiauteConsSitNFe_v4.00.xsd",
+                "646e3a6bd26720b12a1322d5d25181504d82175c3650e14a1120dfb65895b618",
+            ),
+            (
+                "Situacao_NFe_PL_010d_v1.03/tiposBasico_v4.00.xsd",
+                "772619c85723e598840667ca66e7298a250442df47eeb94b397d2a333ce62047",
+            ),
+            (
+                "Situacao_NFe_PL_010d_v1.03/xmldsig-core-schema_v1.01.xsd",
+                "f56744a5f51c03f027de13f39f869307091781a9ef1d91b1ebe14719ce28e1ac",
+            ),
         ];
         for (name, expected_hash) in expected {
             let bytes = std::fs::read(root.join(name)).unwrap();

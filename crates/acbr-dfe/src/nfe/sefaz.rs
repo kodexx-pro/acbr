@@ -398,6 +398,30 @@ impl SefazClient {
         synchronous: bool,
         invoices: &[Nfe],
     ) -> Result<SefazServiceResult, NfeError> {
+        let payload = self.build_authorization_payload(batch_id, synchronous, invoices)?;
+        self.execute(&SefazOperation::authorization(), &payload)
+    }
+
+    /// Autoriza lote NF-e (`NFeAutorizacao4`) e devolve o retorno estruturado
+    /// (`retEnviNFe` v4.00) com recibo assíncrono (`infRec`) ou protocolo
+    /// síncrono (`protNFe`) completo.
+    pub fn authorize_detailed(
+        &self,
+        batch_id: &str,
+        synchronous: bool,
+        invoices: &[Nfe],
+    ) -> Result<NfeAuthorizationResult, NfeError> {
+        let payload = self.build_authorization_payload(batch_id, synchronous, invoices)?;
+        let response = self.send(&SefazOperation::authorization(), &payload)?;
+        response.parse_authorization()
+    }
+
+    fn build_authorization_payload(
+        &self,
+        batch_id: &str,
+        synchronous: bool,
+        invoices: &[Nfe],
+    ) -> Result<String, NfeError> {
         if !valid_numeric_identifier(batch_id, 15)
             || invoices.is_empty()
             || invoices.len() > 50
@@ -423,8 +447,9 @@ impl SefazClient {
             )?);
         }
         payload.push_str("</enviNFe>");
-        self.execute(&SefazOperation::authorization(), &payload)
+        Ok(payload)
     }
+
     /// Consulta o processamento assíncrono de lote pelo recibo retornado pela SEFAZ.
     pub fn authorization_return(&self, receipt: &str) -> Result<SefazServiceResult, NfeError> {
         if !valid_numeric_identifier(receipt, 15) {
@@ -434,6 +459,23 @@ impl SefazClient {
         let payload = operation.request_payload(self.endpoint.environment(), receipt);
         self.execute(&operation, &payload)
     }
+
+    /// Consulta o processamento assíncrono de lote (`NFeRetAutorizacao4`) pelo
+    /// recibo exato de 15 dígitos (`TRec`), validando e devolvendo os protocolos
+    /// individuais (`retConsReciNFe` v4.00).
+    pub fn query_authorization_return(
+        &self,
+        receipt: &str,
+    ) -> Result<NfeAuthorizationReturnResult, NfeError> {
+        if !valid_exact_numeric_identifier(receipt, 15) {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        let operation = SefazOperation::authorization_return();
+        let payload = operation.request_payload(self.endpoint.environment(), receipt);
+        let response = self.send(&operation, &payload)?;
+        response.parse_authorization_return()
+    }
+
     /// Consulta o protocolo/situação de uma NF-e identificada por chave de 44 dígitos.
     pub fn query_protocol(&self, access_key: &str) -> Result<SefazServiceResult, NfeError> {
         if !crate::util::validar_chave(access_key) {
@@ -442,6 +484,22 @@ impl SefazClient {
         let operation = SefazOperation::protocol_query();
         let payload = operation.request_payload(self.endpoint.environment(), access_key);
         self.execute(&operation, &payload)
+    }
+
+    /// Consulta a situação atual da NF-e (`NFeConsultaProtocolo4`) e devolve o
+    /// retorno estruturado (`retConsSitNFe` v4.00) incluindo protocolo,
+    /// cancelamento legado opcional e eventos vinculados (`procEventoNFe`).
+    pub fn query_protocol_detailed(
+        &self,
+        access_key: &str,
+    ) -> Result<NfeProtocolQueryResult, NfeError> {
+        if !crate::util::validar_chave(access_key) {
+            return Err(NfeError::InvalidAccessKey);
+        }
+        let operation = SefazOperation::protocol_query();
+        let payload = operation.request_payload(self.endpoint.environment(), access_key);
+        let response = self.send(&operation, &payload)?;
+        response.parse_protocol_query()
     }
     /// Consulta a disponibilidade do serviço NF-e (`NFeStatusServico4`) para a
     /// UF informada no ambiente configurado, validando o retorno conforme `retConsStatServ`.
@@ -528,15 +586,30 @@ impl SefazClient {
     /// Inutiliza uma faixa de numeração (modelo 55 ou 65), assinando `infInut`
     /// com a identidade A1 e usando o endpoint configurado explicitamente.
     pub fn inutilize(&self, request: &NfeInutilization) -> Result<SefazServiceResult, NfeError> {
+        let signed = self.build_signed_inutilization(request)?;
+        self.execute(&SefazOperation::inutilization(), &signed)
+    }
+
+    /// Inutiliza uma faixa de numeração (`NFeInutilizacao4`) e devolve todos os
+    /// campos estruturados e validados de `retInutNFe` v4.00.
+    pub fn inutilize_detailed(
+        &self,
+        request: &NfeInutilization,
+    ) -> Result<NfeInutilizationResult, NfeError> {
+        let signed = self.build_signed_inutilization(request)?;
+        let response = self.send(&SefazOperation::inutilization(), &signed)?;
+        response.parse_inutilization()
+    }
+
+    fn build_signed_inutilization(&self, request: &NfeInutilization) -> Result<String, NfeError> {
         let unsigned = request.to_xml(self.endpoint.environment())?;
-        let signed = super::signature::sign_xml_fragment(
+        super::signature::sign_xml_fragment(
             &unsigned,
             "infInut",
             &request.request_id(),
             &self.signing_key,
             &self.certificate_der,
-        )?;
-        self.execute(&SefazOperation::inutilization(), &signed)
+        )
     }
 
     fn execute(
@@ -1502,6 +1575,28 @@ impl SefazResponse {
     pub fn parse_event_reception(&self) -> Result<NfeEventBatchResult, NfeError> {
         parse_event_reception_response(self)
     }
+
+    /// Interpreta e valida o retorno de autorização (`retEnviNFe` v4.00) ou SOAP Fault.
+    pub fn parse_authorization(&self) -> Result<NfeAuthorizationResult, NfeError> {
+        parse_authorization_response(self)
+    }
+
+    /// Interpreta e valida o retorno da consulta de recibo (`retConsReciNFe` v4.00)
+    /// ou SOAP Fault, incluindo até 50 protocolos `protNFe`.
+    pub fn parse_authorization_return(&self) -> Result<NfeAuthorizationReturnResult, NfeError> {
+        parse_authorization_return_response(self)
+    }
+
+    /// Interpreta e valida o retorno da consulta de situação (`retConsSitNFe` v4.00)
+    /// ou SOAP Fault, incluindo protocolo, cancelamento legado e eventos vinculados.
+    pub fn parse_protocol_query(&self) -> Result<NfeProtocolQueryResult, NfeError> {
+        parse_protocol_query_response(self)
+    }
+
+    /// Interpreta e valida o retorno de inutilização (`retInutNFe` v4.00) ou SOAP Fault.
+    pub fn parse_inutilization(&self) -> Result<NfeInutilizationResult, NfeError> {
+        parse_inutilization_response(self)
+    }
 }
 
 /// Resultado individual (`retEvento/infEvento`) em `retEnvEvento` v1.00.
@@ -1798,6 +1893,195 @@ impl NfeServiceStatusResult {
     /// Indica se o retorno confirma serviço em operação (`cStat == "107"`, sem SOAP Fault).
     pub fn is_in_operation(&self) -> bool {
         self.soap_fault.is_none() && self.c_stat.as_deref() == Some("107")
+    }
+}
+
+/// Mensagem complementar da SEFAZ (`cMsg` / `xMsg`) em protocolos e retornos de lote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeProtocolMessage {
+    pub code: String,
+    pub text: String,
+}
+
+/// Protocolo completo de processamento individual da NF-e (`protNFe` v4.00).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeProtocolResult {
+    pub version: String,
+    pub inf_id: Option<String>,
+    pub tp_amb: String,
+    pub ver_aplic: String,
+    pub access_key: String,
+    pub received_at: String,
+    pub protocol: Option<String>,
+    pub digest_value: Option<String>,
+    pub c_stat: String,
+    pub x_motivo: String,
+    pub messages: Vec<NfeProtocolMessage>,
+    pub signed: bool,
+}
+
+impl NfeProtocolResult {
+    /// Indica autorização de uso (`cStat == "100"` ou `"150"`).
+    pub fn is_authorized(&self) -> bool {
+        matches!(self.c_stat.as_str(), "100" | "150")
+    }
+
+    /// Indica denegação de uso (`cStat == "110"`, `"205"`, `"301"`, `"302"` ou `"303"`).
+    pub fn is_denied(&self) -> bool {
+        matches!(self.c_stat.as_str(), "110" | "205" | "301" | "302" | "303")
+    }
+}
+
+/// Dados do recibo de lote assíncrono retornado em `retEnviNFe/infRec`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeBatchReceipt {
+    pub receipt_number: String,
+    pub average_time_seconds: String,
+}
+
+/// Resultado tipado e validado de `NFeAutorizacao4` (`retEnviNFe` v4.00) ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeAuthorizationResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub tp_amb: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub c_uf: Option<String>,
+    pub received_at: Option<String>,
+    pub receipt: Option<NfeBatchReceipt>,
+    pub protocol: Option<NfeProtocolResult>,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeAuthorizationResult {
+    /// Indica recebimento assíncrono do lote com recibo (`cStat == "103"` e `infRec`).
+    pub fn is_batch_received(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("103") && self.receipt.is_some()
+    }
+
+    /// Indica processamento síncrono concluído (`cStat == "104"`).
+    pub fn is_batch_processed(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("104")
+    }
+
+    /// Indica autorização síncrona efetivada (`cStat == "104"` com protocolo autorizado).
+    pub fn is_authorized(&self) -> bool {
+        self.is_batch_processed()
+            && self
+                .protocol
+                .as_ref()
+                .is_some_and(NfeProtocolResult::is_authorized)
+    }
+}
+
+/// Resultado tipado e validado de `NFeRetAutorizacao4` (`retConsReciNFe` v4.00) ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeAuthorizationReturnResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub tp_amb: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub receipt_number: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub c_uf: Option<String>,
+    pub received_at: Option<String>,
+    pub batch_message: Option<NfeProtocolMessage>,
+    pub protocols: Vec<NfeProtocolResult>,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeAuthorizationReturnResult {
+    /// Indica lote processado (`cStat == "104"`).
+    pub fn is_batch_processed(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("104")
+    }
+
+    /// Indica lote ainda em processamento na SEFAZ (`cStat == "105"`).
+    pub fn is_in_processing(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("105")
+    }
+}
+
+/// Retorno legado opcional de cancelamento embutido em `retConsSitNFe/retCancNFe`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeLegacyCancellationResult {
+    pub version: String,
+    pub inf_id: Option<String>,
+    pub tp_amb: String,
+    pub ver_aplic: String,
+    pub c_stat: String,
+    pub x_motivo: String,
+    pub c_uf: String,
+    pub access_key: Option<String>,
+    pub received_at: Option<String>,
+    pub protocol: Option<String>,
+    pub signed: bool,
+}
+
+/// Resultado tipado e validado de `NFeConsultaProtocolo4` (`retConsSitNFe` v4.00) ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeProtocolQueryResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub tp_amb: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub c_uf: Option<String>,
+    pub received_at: Option<String>,
+    pub access_key: Option<String>,
+    pub protocol: Option<NfeProtocolResult>,
+    pub legacy_cancellation: Option<NfeLegacyCancellationResult>,
+    pub events: Vec<NfeDistDfeProcessedEvent>,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeProtocolQueryResult {
+    /// Indica autorização da NF-e consultada (`cStat == "100"` ou `"150"`).
+    pub fn is_authorized(&self) -> bool {
+        self.soap_fault.is_none() && matches!(self.c_stat.as_deref(), Some("100" | "150"))
+    }
+
+    /// Indica NF-e cancelada ou denegada conforme código da situação.
+    pub fn is_cancelled(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("101")
+    }
+}
+
+/// Resultado tipado e validado de `NFeInutilizacao4` (`retInutNFe` v4.00) ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeInutilizationResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub inf_id: Option<String>,
+    pub tp_amb: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub c_uf: Option<String>,
+    pub year: Option<String>,
+    pub issuer_cnpj: Option<String>,
+    pub model: Option<String>,
+    pub series: Option<String>,
+    pub start_number: Option<String>,
+    pub end_number: Option<String>,
+    pub received_at: Option<String>,
+    pub protocol: Option<String>,
+    pub signed: bool,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeInutilizationResult {
+    /// Indica inutilização homologada (`cStat == "102"`, sem SOAP Fault).
+    pub fn is_authorized(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("102")
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3119,14 +3403,85 @@ fn parse_proc_nfe(
         .filter(|v| valid_t_dec_1302(v))
         .ok_or(NfeError::InvalidSefazResponse)?;
 
-    if prot_nfe.attribute("versao") != Some("4.00") {
+    let prot_result = parse_prot_nfe(prot_nfe, false, true)?;
+    if prot_result.access_key != inf_key || prot_result.tp_amb != ide_tp_amb {
         return Err(NfeError::InvalidSefazResponse);
     }
+
+    Ok(NfeDistDfeProcessedInvoice {
+        version,
+        access_key: prot_result.access_key,
+        tp_amb: prot_result.tp_amb,
+        model,
+        series,
+        number,
+        issued_at,
+        issuer,
+        issuer_name,
+        total_value,
+        ver_aplic: prot_result.ver_aplic,
+        received_at: prot_result.received_at,
+        protocol: prot_result.protocol,
+        digest_value: prot_result.digest_value,
+        c_stat: prot_result.c_stat,
+        x_motivo: prot_result.x_motivo,
+        signed,
+    })
+}
+
+fn valid_two_decimal_version(value: &str) -> bool {
+    let b = value.as_bytes();
+    b.len() == 4
+        && (b'1'..=b'9').contains(&b[0])
+        && b[1] == b'.'
+        && b[2].is_ascii_digit()
+        && b[3].is_ascii_digit()
+}
+
+fn valid_stat_code(value: &str) -> bool {
+    (3..=4).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn valid_protocol_id(value: &str) -> bool {
+    matches!(value.len(), 15 | 17) && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn valid_xml_id_attr(value: &str) -> bool {
+    let mut chars = value.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+fn parse_prot_nfe(
+    prot_nfe: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
+    allow_xsd_datetime: bool,
+    allow_msg_pairs: bool,
+) -> Result<NfeProtocolResult, NfeError> {
+    const XMLDSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
+    let version = prot_nfe
+        .attribute("versao")
+        .filter(|v| {
+            if allow_xsd_datetime {
+                valid_two_decimal_version(v)
+            } else {
+                *v == "4.00"
+            }
+        })
+        .map(str::to_owned)
+        .ok_or(NfeError::InvalidSefazResponse)?;
+
+    let same_ns = |n: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
+        n.tag_name().namespace() == Some(NFE_NAMESPACE)
+    };
     let mut prot_children = prot_nfe.children().filter(|n| n.is_element());
     let inf_prot = prot_children
         .next()
         .filter(|n| n.tag_name().name() == "infProt" && same_ns(*n))
         .ok_or(NfeError::InvalidSefazResponse)?;
+    let mut signed = false;
     if let Some(extra) = prot_children.next() {
         if !(extra.tag_name().name() == "Signature"
             && extra.tag_name().namespace() == Some(XMLDSIG_NS))
@@ -3134,15 +3489,22 @@ fn parse_proc_nfe(
         {
             return Err(NfeError::InvalidSefazResponse);
         }
+        signed = true;
     }
+
+    let inf_id = match inf_prot.attribute("Id") {
+        Some(id) if valid_xml_id_attr(id) => Some(id.to_owned()),
+        Some(_) => return Err(NfeError::InvalidSefazResponse),
+        None => None,
+    };
 
     const PROT_FIELDS: [&str; 8] = [
         "tpAmb", "verAplic", "chNFe", "dhRecbto", "nProt", "digVal", "cStat", "xMotivo",
     ];
     let mut values: [Option<String>; 8] = [const { None }; 8];
     let mut last_idx: Option<usize> = None;
-    let mut msg_pairs = 0usize;
-    let mut expecting_xmsg = false;
+    let mut messages = Vec::new();
+    let mut pending_c_msg: Option<String> = None;
 
     for child in inf_prot.children().filter(|n| n.is_element()) {
         if !same_ns(child) {
@@ -3150,23 +3512,22 @@ fn parse_proc_nfe(
         }
         let name = child.tag_name().name();
         let text = child.text().unwrap_or("").to_owned();
-        if expecting_xmsg {
+        if let Some(code) = pending_c_msg.take() {
             if name != "xMsg" || !valid_tstring(&text, 1, 255) {
                 return Err(NfeError::InvalidSefazResponse);
             }
-            expecting_xmsg = false;
+            messages.push(NfeProtocolMessage { code, text });
             continue;
         }
         if name == "cMsg" {
-            if last_idx != Some(7)
-                || msg_pairs >= 5
-                || !(1..=4).contains(&text.len())
-                || !text.bytes().all(|b| b.is_ascii_digit())
+            if !allow_msg_pairs
+                || last_idx != Some(7)
+                || messages.len() >= 5
+                || !valid_numeric_identifier(&text, 4)
             {
                 return Err(NfeError::InvalidSefazResponse);
             }
-            msg_pairs += 1;
-            expecting_xmsg = true;
+            pending_c_msg = Some(text);
             continue;
         }
         let idx = PROT_FIELDS
@@ -3179,7 +3540,7 @@ fn parse_proc_nfe(
         last_idx = Some(idx);
         values[idx] = Some(text);
     }
-    if expecting_xmsg {
+    if pending_c_msg.is_some() {
         return Err(NfeError::InvalidSefazResponse);
     }
 
@@ -3197,13 +3558,10 @@ fn parse_proc_nfe(
         .ok_or(NfeError::InvalidSefazResponse)?;
     let received_at = values[3]
         .take()
-        .filter(|v| valid_event_datetime(v))
+        .filter(|v| valid_event_datetime(v) || (allow_xsd_datetime && valid_xsd_datetime(v)))
         .ok_or(NfeError::InvalidSefazResponse)?;
     let protocol = values[4].take();
-    if protocol
-        .as_deref()
-        .is_some_and(|v| !matches!(v.len(), 15 | 17) || !v.bytes().all(|b| b.is_ascii_digit()))
-    {
+    if protocol.as_deref().is_some_and(|v| !valid_protocol_id(v)) {
         return Err(NfeError::InvalidSefazResponse);
     }
     let digest_value = values[5].take();
@@ -3212,36 +3570,696 @@ fn parse_proc_nfe(
     }
     let c_stat = values[6]
         .take()
-        .filter(|v| (3..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|v| valid_stat_code(v))
         .ok_or(NfeError::InvalidSefazResponse)?;
     let x_motivo = values[7]
         .take()
         .filter(|v| valid_tstring(v, 1, 255))
         .ok_or(NfeError::InvalidSefazResponse)?;
 
-    if access_key != inf_key || tp_amb != ide_tp_amb {
-        return Err(NfeError::InvalidSefazResponse);
-    }
-
-    Ok(NfeDistDfeProcessedInvoice {
+    Ok(NfeProtocolResult {
         version,
-        access_key,
+        inf_id,
         tp_amb,
-        model,
-        series,
-        number,
-        issued_at,
-        issuer,
-        issuer_name,
-        total_value,
         ver_aplic,
+        access_key,
         received_at,
         protocol,
         digest_value,
         c_stat,
         x_motivo,
+        messages,
         signed,
     })
+}
+
+fn parse_authorization_response(
+    response: &SefazResponse,
+) -> Result<NfeAuthorizationResult, NfeError> {
+    parse_soap_body(
+        response,
+        SefazService::Authorization,
+        |fault| NfeAuthorizationResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            tp_amb: None,
+            ver_aplic: None,
+            c_stat: None,
+            x_motivo: None,
+            c_uf: None,
+            received_at: None,
+            receipt: None,
+            protocol: None,
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "4.00")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            const HEADER_FIELDS: [&str; 6] =
+                ["tpAmb", "verAplic", "cStat", "xMotivo", "cUF", "dhRecbto"];
+            let mut values: [Option<String>; 6] = [const { None }; 6];
+            let mut last_idx: Option<usize> = None;
+            let mut receipt: Option<NfeBatchReceipt> = None;
+            let mut protocol: Option<NfeProtocolResult> = None;
+
+            for child in root.children().filter(|n| n.is_element()) {
+                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                let name = child.tag_name().name();
+                if matches!(name, "infRec" | "protNFe") {
+                    if last_idx != Some(5) || receipt.is_some() || protocol.is_some() {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    last_idx = Some(6);
+                    if name == "infRec" {
+                        let mut rec_children = child.children().filter(|n| n.is_element());
+                        let n_rec = rec_children
+                            .next()
+                            .filter(|n| {
+                                n.tag_name().name() == "nRec"
+                                    && n.tag_name().namespace() == Some(NFE_NAMESPACE)
+                            })
+                            .and_then(|n| n.text())
+                            .filter(|v| valid_exact_numeric_identifier(v, 15))
+                            .map(str::to_owned)
+                            .ok_or(NfeError::InvalidSefazResponse)?;
+                        let t_med = rec_children
+                            .next()
+                            .filter(|n| {
+                                n.tag_name().name() == "tMed"
+                                    && n.tag_name().namespace() == Some(NFE_NAMESPACE)
+                            })
+                            .and_then(|n| n.text())
+                            .filter(|v| valid_numeric_identifier(v, 4))
+                            .map(str::to_owned)
+                            .ok_or(NfeError::InvalidSefazResponse)?;
+                        if rec_children.next().is_some() {
+                            return Err(NfeError::InvalidSefazResponse);
+                        }
+                        receipt = Some(NfeBatchReceipt {
+                            receipt_number: n_rec,
+                            average_time_seconds: t_med,
+                        });
+                    } else {
+                        let prot = parse_prot_nfe(child, false, true)?;
+                        if prot.tp_amb != response.environment.tp_amb() {
+                            return Err(NfeError::SefazEnvironmentMismatch);
+                        }
+                        protocol = Some(prot);
+                    }
+                    continue;
+                }
+
+                let idx = HEADER_FIELDS
+                    .iter()
+                    .position(|field| *field == name)
+                    .ok_or(NfeError::InvalidSefazResponse)?;
+                if last_idx.is_some_and(|prev| idx <= prev) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                last_idx = Some(idx);
+                values[idx] = Some(child.text().unwrap_or("").to_owned());
+            }
+
+            let [tp_amb, ver_aplic, c_stat, x_motivo, c_uf, received_at] = values;
+            let tp_amb = tp_amb
+                .filter(|v| matches!(v.as_str(), "1" | "2"))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if tp_amb != response.environment.tp_amb() {
+                return Err(NfeError::SefazEnvironmentMismatch);
+            }
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| valid_stat_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_uf = c_uf
+                .filter(|v| valid_state_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let received_at = received_at
+                .filter(|v| valid_event_datetime(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            Ok(NfeAuthorizationResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                tp_amb: Some(tp_amb),
+                ver_aplic: Some(ver_aplic),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                c_uf: Some(c_uf),
+                received_at: Some(received_at),
+                receipt,
+                protocol,
+                soap_fault: None,
+            })
+        },
+    )
+}
+
+fn parse_authorization_return_response(
+    response: &SefazResponse,
+) -> Result<NfeAuthorizationReturnResult, NfeError> {
+    parse_soap_body(
+        response,
+        SefazService::AuthorizationReturn,
+        |fault| NfeAuthorizationReturnResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            tp_amb: None,
+            ver_aplic: None,
+            receipt_number: None,
+            c_stat: None,
+            x_motivo: None,
+            c_uf: None,
+            received_at: None,
+            batch_message: None,
+            protocols: Vec::new(),
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "4.00")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            const HEADER_FIELDS: [&str; 7] = [
+                "tpAmb", "verAplic", "nRec", "cStat", "xMotivo", "cUF", "dhRecbto",
+            ];
+            let mut values: [Option<String>; 7] = [const { None }; 7];
+            let mut last_idx: Option<usize> = None;
+            let mut pending_c_msg: Option<String> = None;
+            let mut batch_message: Option<NfeProtocolMessage> = None;
+            let mut protocols = Vec::new();
+
+            for child in root.children().filter(|n| n.is_element()) {
+                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                let name = child.tag_name().name();
+                let text = child.text().unwrap_or("").to_owned();
+
+                if let Some(code) = pending_c_msg.take() {
+                    if name != "xMsg" || !valid_tstring(&text, 1, 200) {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    batch_message = Some(NfeProtocolMessage { code, text });
+                    last_idx = Some(8);
+                    continue;
+                }
+                if name == "cMsg" {
+                    if last_idx != Some(6)
+                        || batch_message.is_some()
+                        || !protocols.is_empty()
+                        || !valid_numeric_identifier(&text, 4)
+                    {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    pending_c_msg = Some(text);
+                    last_idx = Some(7);
+                    continue;
+                }
+                if name == "protNFe" {
+                    if last_idx.is_none_or(|prev| prev < 6) || protocols.len() >= 50 {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    last_idx = Some(9);
+                    let prot = parse_prot_nfe(child, false, true)?;
+                    if prot.tp_amb != response.environment.tp_amb() {
+                        return Err(NfeError::SefazEnvironmentMismatch);
+                    }
+                    protocols.push(prot);
+                    continue;
+                }
+
+                let idx = HEADER_FIELDS
+                    .iter()
+                    .position(|field| *field == name)
+                    .ok_or(NfeError::InvalidSefazResponse)?;
+                if last_idx.is_some_and(|prev| idx <= prev) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                last_idx = Some(idx);
+                values[idx] = Some(text);
+            }
+            if pending_c_msg.is_some() {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+
+            let [tp_amb, ver_aplic, receipt_number, c_stat, x_motivo, c_uf, received_at] = values;
+            let tp_amb = tp_amb
+                .filter(|v| matches!(v.as_str(), "1" | "2"))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if tp_amb != response.environment.tp_amb() {
+                return Err(NfeError::SefazEnvironmentMismatch);
+            }
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let receipt_number = receipt_number
+                .filter(|v| valid_exact_numeric_identifier(v, 15))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| valid_stat_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_uf = c_uf
+                .filter(|v| valid_state_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let received_at = received_at
+                .filter(|v| valid_event_datetime(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            Ok(NfeAuthorizationReturnResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                tp_amb: Some(tp_amb),
+                ver_aplic: Some(ver_aplic),
+                receipt_number: Some(receipt_number),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                c_uf: Some(c_uf),
+                received_at: Some(received_at),
+                batch_message,
+                protocols,
+                soap_fault: None,
+            })
+        },
+    )
+}
+
+fn parse_ret_canc_nfe(
+    ret_canc: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
+) -> Result<NfeLegacyCancellationResult, NfeError> {
+    const XMLDSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
+    let version = ret_canc
+        .attribute("versao")
+        .filter(|v| valid_two_decimal_version(v))
+        .map(str::to_owned)
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let same_ns = |n: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
+        n.tag_name().namespace() == Some(NFE_NAMESPACE)
+    };
+    let mut children = ret_canc.children().filter(|n| n.is_element());
+    let inf_canc = children
+        .next()
+        .filter(|n| n.tag_name().name() == "infCanc" && same_ns(*n))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let mut signed = false;
+    if let Some(extra) = children.next() {
+        if !(extra.tag_name().name() == "Signature"
+            && extra.tag_name().namespace() == Some(XMLDSIG_NS))
+            || children.next().is_some()
+        {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        signed = true;
+    }
+
+    let inf_id = match inf_canc.attribute("Id") {
+        Some(id) if valid_xml_id_attr(id) => Some(id.to_owned()),
+        Some(_) => return Err(NfeError::InvalidSefazResponse),
+        None => None,
+    };
+
+    const FIELDS: [&str; 8] = [
+        "tpAmb", "verAplic", "cStat", "xMotivo", "cUF", "chNFe", "dhRecbto", "nProt",
+    ];
+    let mut values: [Option<String>; 8] = [const { None }; 8];
+    let mut last_idx: Option<usize> = None;
+    for child in inf_canc.children().filter(|n| n.is_element()) {
+        if !same_ns(child) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        let idx = FIELDS
+            .iter()
+            .position(|field| *field == child.tag_name().name())
+            .ok_or(NfeError::InvalidSefazResponse)?;
+        if last_idx.is_some_and(|prev| idx <= prev) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        last_idx = Some(idx);
+        values[idx] = Some(child.text().unwrap_or("").to_owned());
+    }
+
+    let [tp_amb, ver_aplic, c_stat, x_motivo, c_uf, access_key, received_at, protocol] = values;
+    let tp_amb = tp_amb
+        .filter(|v| matches!(v.as_str(), "1" | "2"))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let ver_aplic = ver_aplic
+        .filter(|v| valid_tstring(v, 1, 20))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let c_stat = c_stat
+        .filter(|v| valid_stat_code(v))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let x_motivo = x_motivo
+        .filter(|v| valid_tstring(v, 1, 255))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let c_uf = c_uf
+        .filter(|v| valid_state_code(v))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    if access_key.as_deref().is_some_and(|v| !valid_t_ch_nfe(v)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    if received_at
+        .as_deref()
+        .is_some_and(|v| !valid_event_datetime(v) && !valid_xsd_datetime(v))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    if protocol.as_deref().is_some_and(|v| !valid_protocol_id(v)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+
+    Ok(NfeLegacyCancellationResult {
+        version,
+        inf_id,
+        tp_amb,
+        ver_aplic,
+        c_stat,
+        x_motivo,
+        c_uf,
+        access_key,
+        received_at,
+        protocol,
+        signed,
+    })
+}
+
+fn parse_protocol_query_response(
+    response: &SefazResponse,
+) -> Result<NfeProtocolQueryResult, NfeError> {
+    parse_soap_body(
+        response,
+        SefazService::ProtocolQuery,
+        |fault| NfeProtocolQueryResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            tp_amb: None,
+            ver_aplic: None,
+            c_stat: None,
+            x_motivo: None,
+            c_uf: None,
+            received_at: None,
+            access_key: None,
+            protocol: None,
+            legacy_cancellation: None,
+            events: Vec::new(),
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "4.00")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            const HEADER_FIELDS: [&str; 7] = [
+                "tpAmb", "verAplic", "cStat", "xMotivo", "cUF", "dhRecbto", "chNFe",
+            ];
+            let mut values: [Option<String>; 7] = [const { None }; 7];
+            let mut last_idx: Option<usize> = None;
+            let mut protocol: Option<NfeProtocolResult> = None;
+            let mut legacy_cancellation: Option<NfeLegacyCancellationResult> = None;
+            let mut events = Vec::new();
+
+            for child in root.children().filter(|n| n.is_element()) {
+                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                match child.tag_name().name() {
+                    "protNFe" => {
+                        if last_idx.is_none_or(|prev| prev >= 7) || protocol.is_some() {
+                            return Err(NfeError::InvalidSefazResponse);
+                        }
+                        last_idx = Some(7);
+                        let prot = parse_prot_nfe(child, true, false)?;
+                        if prot.tp_amb != response.environment.tp_amb() {
+                            return Err(NfeError::SefazEnvironmentMismatch);
+                        }
+                        protocol = Some(prot);
+                    }
+                    "retCancNFe" => {
+                        if last_idx.is_none_or(|prev| prev < 6 || prev >= 8)
+                            || legacy_cancellation.is_some()
+                        {
+                            return Err(NfeError::InvalidSefazResponse);
+                        }
+                        last_idx = Some(8);
+                        let canc = parse_ret_canc_nfe(child)?;
+                        if canc.tp_amb != response.environment.tp_amb() {
+                            return Err(NfeError::SefazEnvironmentMismatch);
+                        }
+                        legacy_cancellation = Some(canc);
+                    }
+                    "procEventoNFe" => {
+                        if last_idx.is_none_or(|prev| prev < 6) {
+                            return Err(NfeError::InvalidSefazResponse);
+                        }
+                        last_idx = Some(9);
+                        let ev = parse_proc_evento(child)?;
+                        if ev.tp_amb != response.environment.tp_amb() {
+                            return Err(NfeError::SefazEnvironmentMismatch);
+                        }
+                        events.push(ev);
+                    }
+                    name => {
+                        let idx = HEADER_FIELDS
+                            .iter()
+                            .position(|field| *field == name)
+                            .ok_or(NfeError::InvalidSefazResponse)?;
+                        if last_idx.is_some_and(|prev| idx <= prev) {
+                            return Err(NfeError::InvalidSefazResponse);
+                        }
+                        last_idx = Some(idx);
+                        values[idx] = Some(child.text().unwrap_or("").to_owned());
+                    }
+                }
+            }
+
+            let [tp_amb, ver_aplic, c_stat, x_motivo, c_uf, received_at, access_key] = values;
+            let tp_amb = tp_amb
+                .filter(|v| matches!(v.as_str(), "1" | "2"))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if tp_amb != response.environment.tp_amb() {
+                return Err(NfeError::SefazEnvironmentMismatch);
+            }
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| valid_stat_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_uf = c_uf
+                .filter(|v| valid_state_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let received_at = received_at
+                .filter(|v| valid_event_datetime(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let access_key = access_key
+                .filter(|v| valid_t_ch_nfe(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            Ok(NfeProtocolQueryResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                tp_amb: Some(tp_amb),
+                ver_aplic: Some(ver_aplic),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                c_uf: Some(c_uf),
+                received_at: Some(received_at),
+                access_key: Some(access_key),
+                protocol,
+                legacy_cancellation,
+                events,
+                soap_fault: None,
+            })
+        },
+    )
+}
+
+fn parse_inutilization_response(
+    response: &SefazResponse,
+) -> Result<NfeInutilizationResult, NfeError> {
+    const XMLDSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
+    parse_soap_body(
+        response,
+        SefazService::Inutilization,
+        |fault| NfeInutilizationResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            inf_id: None,
+            tp_amb: None,
+            ver_aplic: None,
+            c_stat: None,
+            x_motivo: None,
+            c_uf: None,
+            year: None,
+            issuer_cnpj: None,
+            model: None,
+            series: None,
+            start_number: None,
+            end_number: None,
+            received_at: None,
+            protocol: None,
+            signed: false,
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "4.00")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let same_ns = |n: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>| {
+                n.tag_name().namespace() == Some(NFE_NAMESPACE)
+            };
+            let mut children = root.children().filter(|n| n.is_element());
+            let inf_inut = children
+                .next()
+                .filter(|n| n.tag_name().name() == "infInut" && same_ns(*n))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let mut signed = false;
+            if let Some(extra) = children.next() {
+                if !(extra.tag_name().name() == "Signature"
+                    && extra.tag_name().namespace() == Some(XMLDSIG_NS))
+                    || children.next().is_some()
+                {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                signed = true;
+            }
+
+            let inf_id = match inf_inut.attribute("Id") {
+                Some(id) if valid_xml_id_attr(id) => Some(id.to_owned()),
+                Some(_) => return Err(NfeError::InvalidSefazResponse),
+                None => None,
+            };
+
+            const FIELDS: [&str; 13] = [
+                "tpAmb", "verAplic", "cStat", "xMotivo", "cUF", "ano", "CNPJ", "mod", "serie",
+                "nNFIni", "nNFFin", "dhRecbto", "nProt",
+            ];
+            let mut values: [Option<String>; 13] = [const { None }; 13];
+            let mut last_idx: Option<usize> = None;
+            for child in inf_inut.children().filter(|n| n.is_element()) {
+                if !same_ns(child) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                let idx = FIELDS
+                    .iter()
+                    .position(|field| *field == child.tag_name().name())
+                    .ok_or(NfeError::InvalidSefazResponse)?;
+                if last_idx.is_some_and(|prev| idx <= prev) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                last_idx = Some(idx);
+                values[idx] = Some(child.text().unwrap_or("").to_owned());
+            }
+
+            let [tp_amb, ver_aplic, c_stat, x_motivo, c_uf, year, issuer_cnpj, model, series, start_number, end_number, received_at, protocol] =
+                values;
+            let tp_amb = tp_amb
+                .filter(|v| matches!(v.as_str(), "1" | "2"))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if tp_amb != response.environment.tp_amb() {
+                return Err(NfeError::SefazEnvironmentMismatch);
+            }
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| valid_stat_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_uf = c_uf
+                .filter(|v| valid_state_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if year
+                .as_deref()
+                .is_some_and(|v| !valid_exact_numeric_identifier(v, 2))
+            {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            if issuer_cnpj.as_deref().is_some_and(|v| !valid_t_cnpj_var(v)) {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            if model.as_deref().is_some_and(|v| !matches!(v, "55" | "65")) {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            if series.as_deref().is_some_and(|v| {
+                v != "0"
+                    && !((1..=3).contains(&v.len())
+                        && !v.starts_with('0')
+                        && v.bytes().all(|b| b.is_ascii_digit()))
+            }) {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            let valid_nf_num = |v: &str| {
+                (1..=9).contains(&v.len())
+                    && !v.starts_with('0')
+                    && v.bytes().all(|b| b.is_ascii_digit())
+            };
+            if start_number.as_deref().is_some_and(|v| !valid_nf_num(v))
+                || end_number.as_deref().is_some_and(|v| !valid_nf_num(v))
+            {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            let received_at = received_at
+                .filter(|v| valid_event_datetime(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if protocol.as_deref().is_some_and(|v| !valid_protocol_id(v)) {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+
+            Ok(NfeInutilizationResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                inf_id,
+                tp_amb: Some(tp_amb),
+                ver_aplic: Some(ver_aplic),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                c_uf: Some(c_uf),
+                year,
+                issuer_cnpj,
+                model,
+                series,
+                start_number,
+                end_number,
+                received_at: Some(received_at),
+                protocol,
+                signed,
+                soap_fault: None,
+            })
+        },
+    )
 }
 
 fn parse_event_reception_response(
@@ -3638,6 +4656,9 @@ fn bounded_xml_text(value: &str) -> String {
 }
 fn valid_numeric_identifier(value: &str, max_len: usize) -> bool {
     !value.is_empty() && value.len() <= max_len && value.bytes().all(|b| b.is_ascii_digit())
+}
+fn valid_exact_numeric_identifier(value: &str, len: usize) -> bool {
+    value.len() == len && value.bytes().all(|b| b.is_ascii_digit())
 }
 fn xml_escape(value: &str) -> String {
     value
@@ -5965,6 +6986,367 @@ pub(crate) mod tests {
         assert_eq!(
             prod_result_with_hom_doc.parse_payloads(),
             Err(NfeError::SefazEnvironmentMismatch)
+        );
+    }
+
+    #[test]
+    fn authorization_detailed_async_and_sync_pass_official_xsds_over_local_mtls() {
+        let invoice = super::super::tests::valid_invoice();
+        let identity = A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).unwrap();
+        let signed = invoice.to_xml_signed_with_a1(&identity).unwrap();
+        let doc = ua_cryptography_xml_c14n::roxmltree::Document::parse(&signed).unwrap();
+        let inf_nfe = doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "infNFe")
+            .unwrap();
+        let key = inf_nfe
+            .attribute("Id")
+            .and_then(|id| id.strip_prefix("NFe"))
+            .unwrap()
+            .to_owned();
+        let dig_val = doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "DigestValue")
+            .and_then(|n| n.text())
+            .unwrap()
+            .to_owned();
+
+        let async_ret = format!(
+            "<retEnviNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><cStat>103</cStat><xMotivo>Lote recebido com sucesso</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:10:00-03:00</dhRecbto><infRec><nRec>351000000000123</nRec><tMed>1</tMed></infRec></retEnviNFe>"
+        );
+        assert!(super::super::tests::validate_test_xsd(
+            &async_ret,
+            "PL_010h_v1.03/retEnviNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+        let async_soap = format!(
+            "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{async_ret}</nfeResultMsg></s:Body></s:Envelope>"
+        );
+        let mut invoice2 = invoice.clone();
+        invoice2.ide.numero += 1;
+        let (async_client, async_server) = local_mtls_client_with_responder(move |_| async_soap);
+        let async_res = async_client
+            .authorize_detailed("42", false, &[invoice.clone(), invoice2])
+            .unwrap();
+        let async_req = async_server.join().unwrap();
+
+        let req_soap = async_req.split_once("\r\n\r\n").unwrap().1;
+        let req_doc = ua_cryptography_xml_c14n::roxmltree::Document::parse(req_soap).unwrap();
+        let envi_node = req_doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "enviNFe")
+            .unwrap();
+        let envi_xsd = super::super::tests::validate_test_xsd(
+            &req_soap[envi_node.range()],
+            "PL_010h_v1.03/enviNFe_v4.00.xsd",
+        );
+        assert!(
+            envi_xsd.status.success(),
+            "enviNFe XSD failed: {}",
+            String::from_utf8_lossy(&envi_xsd.stderr)
+        );
+        assert!(async_res.is_batch_received());
+        assert!(!async_res.is_batch_processed());
+        assert_eq!(async_res.c_uf.as_deref(), Some("35"));
+        assert_eq!(
+            async_res.receipt,
+            Some(NfeBatchReceipt {
+                receipt_number: "351000000000123".into(),
+                average_time_seconds: "1".into(),
+            })
+        );
+        assert_eq!(async_res.protocol, None);
+
+        let sync_ret = format!(
+            "<retEnviNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><cStat>104</cStat><xMotivo>Lote processado</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:11:00-03:00</dhRecbto><protNFe versao=\"4.00\"><infProt Id=\"ID135260000000001\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><chNFe>{key}</chNFe><dhRecbto>2026-12-02T12:11:00-03:00</dhRecbto><nProt>135260000000001</nProt><digVal>{dig_val}</digVal><cStat>100</cStat><xMotivo>Autorizado o uso da NF-e</xMotivo><cMsg>1</cMsg><xMsg>Observacao fiscal de teste</xMsg></infProt></protNFe></retEnviNFe>"
+        );
+        let sync_xsd =
+            super::super::tests::validate_test_xsd(&sync_ret, "PL_010h_v1.03/retEnviNFe_v4.00.xsd");
+        assert!(
+            sync_xsd.status.success(),
+            "sync retEnviNFe XSD failed: {}",
+            String::from_utf8_lossy(&sync_xsd.stderr)
+        );
+        let sync_soap = format!(
+            "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{sync_ret}</nfeResultMsg></s:Body></s:Envelope>"
+        );
+        let (sync_client, sync_server) = local_mtls_client_with_responder(move |_| sync_soap);
+        let sync_res = sync_client
+            .authorize_detailed("43", true, &[invoice])
+            .unwrap();
+        let _ = sync_server.join().unwrap();
+
+        assert!(sync_res.is_batch_processed());
+        assert!(sync_res.is_authorized());
+        let prot = sync_res.protocol.unwrap();
+        assert_eq!(prot.inf_id.as_deref(), Some("ID135260000000001"));
+        assert_eq!(prot.protocol.as_deref(), Some("135260000000001"));
+        assert_eq!(prot.digest_value.as_deref(), Some(dig_val.as_str()));
+        assert_eq!(
+            prot.messages,
+            vec![NfeProtocolMessage {
+                code: "1".into(),
+                text: "Observacao fiscal de teste".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn authorization_return_and_protocol_query_pass_official_xsds_over_local_mtls() {
+        let key1 = "35261111222333000181550010000000011123456784";
+        let key2 = "35261112ABC34501DE35550010000000021123456787";
+        let key2_checked = crate::util::gerar_chave_acesso(
+            35,
+            "2611",
+            "12ABC34501DE35",
+            55,
+            1,
+            2,
+            1,
+            12345678,
+            None,
+        )
+        .unwrap();
+        assert_eq!(key2_checked.len(), 44);
+        assert_ne!(key2, "unused");
+
+        let ret_reci = format!(
+            "<retConsReciNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><nRec>351000000000123</nRec><cStat>104</cStat><xMotivo>Lote processado</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:15:00-03:00</dhRecbto><cMsg>10</cMsg><xMsg>Aviso de processamento em lote</xMsg><protNFe versao=\"4.00\"><infProt><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><chNFe>{key1}</chNFe><dhRecbto>2026-12-02T12:15:00-03:00</dhRecbto><nProt>135260000000010</nProt><digVal>MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA==</digVal><cStat>100</cStat><xMotivo>Autorizado o uso da NF-e</xMotivo></infProt></protNFe><protNFe versao=\"4.00\"><infProt><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><chNFe>{key2_checked}</chNFe><dhRecbto>2026-12-02T12:15:00-03:00</dhRecbto><cStat>215</cStat><xMotivo>Rejeicao: Falha no schema XML</xMotivo><cMsg>215</cMsg><xMsg>Detalhe de falha</xMsg></infProt></protNFe></retConsReciNFe>"
+        );
+        let reci_xsd = super::super::tests::validate_test_xsd(
+            &ret_reci,
+            "PL_010h_v1.03/retConsReciNFe_v4.00.xsd",
+        );
+        assert!(
+            reci_xsd.status.success(),
+            "retConsReciNFe XSD failed: {}",
+            String::from_utf8_lossy(&reci_xsd.stderr)
+        );
+        let reci_soap = format!(
+            "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{ret_reci}</nfeResultMsg></s:Body></s:Envelope>"
+        );
+        let (reci_client, reci_server) = local_mtls_client_with_responder(move |_| reci_soap);
+        let reci_res = reci_client
+            .query_authorization_return("351000000000123")
+            .unwrap();
+        let reci_req = reci_server.join().unwrap();
+
+        let reci_soap_req = reci_req.split_once("\r\n\r\n").unwrap().1;
+        let reci_doc = ua_cryptography_xml_c14n::roxmltree::Document::parse(reci_soap_req).unwrap();
+        let cons_reci_node = reci_doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "consReciNFe")
+            .unwrap();
+        assert!(super::super::tests::validate_test_xsd(
+            &reci_soap_req[cons_reci_node.range()],
+            "PL_010h_v1.03/consReciNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+        assert!(reci_res.is_batch_processed());
+        assert_eq!(
+            reci_res.batch_message,
+            Some(NfeProtocolMessage {
+                code: "10".into(),
+                text: "Aviso de processamento em lote".into(),
+            })
+        );
+        assert_eq!(reci_res.protocols.len(), 2);
+        assert!(reci_res.protocols[0].is_authorized());
+        assert!(!reci_res.protocols[1].is_authorized());
+        assert_eq!(reci_res.protocols[1].c_stat, "215");
+        assert_eq!(reci_res.protocols[1].protocol, None);
+
+        let alnum_cons_sit = SefazOperation::protocol_query()
+            .request_payload(SefazEnvironment::Homologation, &key2_checked);
+        assert!(super::super::tests::validate_test_xsd(
+            &alnum_cons_sit,
+            "Situacao_NFe_PL_010d_v1.03/consSitNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+
+        let identity = A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).unwrap();
+        let event_unsigned = NfeRecipientManifestation {
+            author: NfeEventAuthor::Cnpj("99888777000100".into()),
+            access_key: key1.into(),
+            occurred_at: "2026-12-02T12:20:00-03:00".into(),
+            kind: NfeManifestationKind::Confirmation,
+            sequence: 1,
+            justification: None,
+        }
+        .to_xml(SefazEnvironment::Homologation, "1")
+        .unwrap();
+        let ev_start = event_unsigned.find("<evento ").unwrap();
+        let ev_end = event_unsigned.rfind("</envEvento>").unwrap();
+        let raw_evento = format!(
+            "<evento xmlns=\"{NFE_NAMESPACE}\" {}",
+            &event_unsigned[ev_start + "<evento ".len()..ev_end]
+        );
+        let ev_id = ua_cryptography_xml_c14n::roxmltree::Document::parse(&raw_evento)
+            .unwrap()
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "infEvento")
+            .and_then(|n| n.attribute("Id"))
+            .unwrap()
+            .to_owned();
+        let signed_evento = super::super::signature::sign_xml_fragment(
+            &raw_evento,
+            "infEvento",
+            &ev_id,
+            &identity.signing_key,
+            &identity.certificate_der,
+        )
+        .unwrap();
+
+        let ret_sit = format!(
+            "<retConsSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><cStat>101</cStat><xMotivo>Cancelamento de NF-e homologado</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:25:00-03:00</dhRecbto><chNFe>{key1}</chNFe><protNFe versao=\"4.00\"><infProt Id=\"ID135260000000020\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><chNFe>{key1}</chNFe><dhRecbto>2026-12-02T12:00:00-03:00</dhRecbto><nProt>135260000000020</nProt><digVal>MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMA==</digVal><cStat>100</cStat><xMotivo>Autorizado o uso da NF-e</xMotivo></infProt></protNFe><retCancNFe versao=\"2.00\"><infCanc Id=\"ID135260000000021\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><cStat>101</cStat><xMotivo>Cancelamento de NF-e homologado</xMotivo><cUF>35</cUF><chNFe>{key1}</chNFe><dhRecbto>2026-12-02T12:10:00-03:00</dhRecbto><nProt>135260000000021</nProt></infCanc></retCancNFe><procEventoNFe versao=\"1.00\">{signed_evento}<retEvento versao=\"1.00\"><infEvento><tpAmb>2</tpAmb><verAplic>AN_EVENTOS_1.0</verAplic><cOrgao>91</cOrgao><cStat>135</cStat><xMotivo>Evento registrado e vinculado a NF-e</xMotivo><chNFe>{key1}</chNFe><tpEvento>210200</tpEvento><xEvento>Confirmacao da Operacao</xEvento><nSeqEvento>1</nSeqEvento><dhRegEvento>2026-12-02T12:21:00-03:00</dhRegEvento><nProt>891260000000099</nProt></infEvento></retEvento></procEventoNFe></retConsSitNFe>"
+        );
+        let sit_xsd = super::super::tests::validate_test_xsd(
+            &ret_sit,
+            "Situacao_NFe_PL_010d_v1.03/retConsSitNFe_v4.00.xsd",
+        );
+        assert!(
+            sit_xsd.status.success(),
+            "retConsSitNFe XSD failed: {}",
+            String::from_utf8_lossy(&sit_xsd.stderr)
+        );
+        let sit_soap = format!(
+            "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{ret_sit}</nfeResultMsg></s:Body></s:Envelope>"
+        );
+        let (sit_client, sit_server) = local_mtls_client_with_responder(move |_| sit_soap);
+        let sit_res = sit_client.query_protocol_detailed(key1).unwrap();
+        let sit_req = sit_server.join().unwrap();
+
+        let sit_soap_req = sit_req.split_once("\r\n\r\n").unwrap().1;
+        let sit_doc = ua_cryptography_xml_c14n::roxmltree::Document::parse(sit_soap_req).unwrap();
+        let cons_sit_node = sit_doc
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "consSitNFe")
+            .unwrap();
+        assert!(super::super::tests::validate_test_xsd(
+            &sit_soap_req[cons_sit_node.range()],
+            "Situacao_NFe_PL_010d_v1.03/consSitNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+        assert!(sit_res.is_cancelled());
+        assert_eq!(sit_res.access_key.as_deref(), Some(key1));
+        assert!(sit_res.protocol.as_ref().unwrap().is_authorized());
+        assert_eq!(
+            sit_res
+                .legacy_cancellation
+                .as_ref()
+                .and_then(|c| c.protocol.as_deref()),
+            Some("135260000000021")
+        );
+        assert_eq!(sit_res.events.len(), 1);
+        assert_eq!(sit_res.events[0].tp_evento, "210200");
+    }
+
+    #[test]
+    fn inutilization_detailed_and_negative_core_return_cases_match_schemas() {
+        let wrap = |inner: &str| {
+            SefazResponse {
+            environment: SefazEnvironment::Homologation,
+            status: 200,
+            body: format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{inner}</nfeResultMsg></s:Body></s:Envelope>"
+            ),
+        }
+        };
+
+        let ret_inut = format!(
+            "<retInutNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><infInut Id=\"ID135260000000003\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><cStat>102</cStat><xMotivo>Inutilizacao de numero homologado</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut></retInutNFe>"
+        );
+        let inut_xsd = super::super::tests::validate_test_xsd(
+            &ret_inut,
+            "Inutilizacao_NFe_v4.00/retInutNFe_v4.00.xsd",
+        );
+        assert!(
+            inut_xsd.status.success(),
+            "retInutNFe XSD failed: {}",
+            String::from_utf8_lossy(&inut_xsd.stderr)
+        );
+        let (inut_client, inut_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><retInutNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><infInut Id=\"ID135260000000003\"><tpAmb>2</tpAmb><verAplic>SP_NFE_PL009_V4</verAplic><cStat>102</cStat><xMotivo>Inutilizacao de numero homologado</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut></retInutNFe></nfeResultMsg></s:Body></s:Envelope>"
+            )
+        });
+        let inut_res = inut_client
+            .inutilize_detailed(&valid_inutilization())
+            .unwrap();
+        let _ = inut_server.join().unwrap();
+        assert!(inut_res.is_authorized());
+        assert_eq!(inut_res.inf_id.as_deref(), Some("ID135260000000003"));
+        assert_eq!(inut_res.year.as_deref(), Some("26"));
+        assert_eq!(inut_res.issuer_cnpj.as_deref(), Some("11222333000181"));
+        assert_eq!(inut_res.model.as_deref(), Some("55"));
+        assert_eq!(inut_res.series.as_deref(), Some("1"));
+        assert_eq!(inut_res.start_number.as_deref(), Some("123"));
+        assert_eq!(inut_res.end_number.as_deref(), Some("125"));
+        assert_eq!(inut_res.protocol.as_deref(), Some("135260000000003"));
+
+        let (short_rec_client, _srv) = local_mtls_client_with_responder(|_| String::new());
+        assert_eq!(
+            short_rec_client.query_authorization_return("123"),
+            Err(NfeError::InvalidSefazRequest)
+        );
+        assert_eq!(
+            short_rec_client.query_protocol_detailed("invalid-key"),
+            Err(NfeError::InvalidAccessKey)
+        );
+
+        let key = "35261111222333000181550010000000011123456784";
+        let both_rec_and_prot = format!(
+            "<retEnviNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SP</verAplic><cStat>104</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:00:00-03:00</dhRecbto><infRec><nRec>351000000000123</nRec><tMed>1</tMed></infRec><protNFe versao=\"4.00\"><infProt><tpAmb>2</tpAmb><verAplic>SP</verAplic><chNFe>{key}</chNFe><dhRecbto>2026-12-02T12:00:00-03:00</dhRecbto><cStat>100</cStat><xMotivo>Ok</xMotivo></infProt></protNFe></retEnviNFe>"
+        );
+        assert!(!super::super::tests::validate_test_xsd(
+            &both_rec_and_prot,
+            "PL_010h_v1.03/retEnviNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+        assert_eq!(
+            wrap(&both_rec_and_prot).parse_authorization(),
+            Err(NfeError::InvalidSefazResponse)
+        );
+
+        let unclosed_msg = format!(
+            "<retConsReciNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SP</verAplic><nRec>351000000000123</nRec><cStat>104</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:00:00-03:00</dhRecbto><cMsg>1</cMsg></retConsReciNFe>"
+        );
+        assert!(!super::super::tests::validate_test_xsd(
+            &unclosed_msg,
+            "PL_010h_v1.03/retConsReciNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+        assert_eq!(
+            wrap(&unclosed_msg).parse_authorization_return(),
+            Err(NfeError::InvalidSefazResponse)
+        );
+
+        let mismatched_sit = format!(
+            "<retConsSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SP</verAplic><cStat>100</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:00:00-03:00</dhRecbto><chNFe>{key}</chNFe><protNFe versao=\"4.00\"><infProt><tpAmb>1</tpAmb><verAplic>SP</verAplic><chNFe>{key}</chNFe><dhRecbto>2026-12-02T12:00:00-03:00</dhRecbto><cStat>100</cStat><xMotivo>Ok</xMotivo></infProt></protNFe></retConsSitNFe>"
+        );
+        assert_eq!(
+            wrap(&mismatched_sit).parse_protocol_query(),
+            Err(NfeError::SefazEnvironmentMismatch)
+        );
+
+        let bad_inut_order = format!(
+            "<retInutNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><infInut><tpAmb>2</tpAmb><cStat>102</cStat><verAplic>SP</verAplic><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-02T12:00:00-03:00</dhRecbto></infInut></retInutNFe>"
+        );
+        assert!(!super::super::tests::validate_test_xsd(
+            &bad_inut_order,
+            "Inutilizacao_NFe_v4.00/retInutNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+        assert_eq!(
+            wrap(&bad_inut_order).parse_inutilization(),
+            Err(NfeError::InvalidSefazResponse)
         );
     }
 
