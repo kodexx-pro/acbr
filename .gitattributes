@@ -5,3 +5,9 @@ crates/acbr-dfe/tests/schemas/PL_010h_v1.03/*.xsd -text
 
 crates/acbr-dfe/tests/schemas/Evento_Canc_PL_v1.01/*.xsd whitespace=-blank-at-eol
 crates/acbr-dfe/tests/schemas/Evento_Canc_PL_v1.01/*.xsd -text
+
+crates/acbr-dfe/tests/schemas/Inutilizacao_NFe_v4.00/*.xsd whitespace=-blank-at-eol
+crates/acbr-dfe/tests/schemas/Inutilizacao_NFe_v4.00/*.xsd -text
+
+crates/acbr-dfe/tests/schemas/StatusServico_NFe_v4.00/*.xsd whitespace=-blank-at-eol
+crates/acbr-dfe/tests/schemas/StatusServico_NFe_v4.00/*.xsd -text

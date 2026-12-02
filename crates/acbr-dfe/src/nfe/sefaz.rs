@@ -158,6 +158,7 @@ pub enum SefazService {
     Authorization,
     AuthorizationReturn,
     ProtocolQuery,
+    ServiceStatus,
     EventReception,
     Inutilization,
 }
@@ -167,6 +168,7 @@ impl SefazService {
             Self::Authorization => "NFeAutorizacao4",
             Self::AuthorizationReturn => "NFeRetAutorizacao4",
             Self::ProtocolQuery => "NFeConsultaProtocolo4",
+            Self::ServiceStatus => "NFeStatusServico4",
             Self::EventReception => "NFeRecepcaoEvento4",
             Self::Inutilization => "NFeInutilizacao4",
         }
@@ -176,6 +178,7 @@ impl SefazService {
             Self::Authorization => "nfeAutorizacaoLote",
             Self::AuthorizationReturn => "nfeRetAutorizacaoLote",
             Self::ProtocolQuery => "nfeConsultaNF",
+            Self::ServiceStatus => "nfeStatusServicoNF",
             Self::EventReception => "nfeRecepcaoEvento",
             Self::Inutilization => "nfeInutilizacaoNF",
         }
@@ -185,6 +188,7 @@ impl SefazService {
             Self::Authorization => "enviNFe",
             Self::AuthorizationReturn => "consReciNFe",
             Self::ProtocolQuery => "consSitNFe",
+            Self::ServiceStatus => "consStatServ",
             Self::EventReception => "envEvento",
             Self::Inutilization => "inutNFe",
         }
@@ -194,6 +198,7 @@ impl SefazService {
             Self::Authorization => "retEnviNFe",
             Self::AuthorizationReturn => "retConsReciNFe",
             Self::ProtocolQuery => "retConsSitNFe",
+            Self::ServiceStatus => "retConsStatServ",
             Self::EventReception => "retEnvEvento",
             Self::Inutilization => "retInutNFe",
         }
@@ -228,6 +233,11 @@ impl SefazOperation {
     pub const fn protocol_query() -> Self {
         Self {
             service: SefazService::ProtocolQuery,
+        }
+    }
+    pub const fn service_status() -> Self {
+        Self {
+            service: SefazService::ServiceStatus,
         }
     }
     pub const fn event_reception() -> Self {
@@ -275,6 +285,7 @@ impl SefazOperation {
             SefazService::Authorization => input.to_owned(),
             SefazService::AuthorizationReturn => format!("<consReciNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><nRec>{}</nRec></consReciNFe>", xml_escape(input)),
             SefazService::ProtocolQuery => format!("<consSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>{}</chNFe></consSitNFe>", xml_escape(input)),
+            SefazService::ServiceStatus => format!("<consStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><cUF>{}</cUF><xServ>STATUS</xServ></consStatServ>", xml_escape(input)),
             SefazService::EventReception => input.to_owned(),
             SefazService::Inutilization => input.to_owned(),
         }
@@ -390,6 +401,16 @@ impl SefazClient {
         let payload = operation.request_payload(self.endpoint.environment(), access_key);
         self.execute(&operation, &payload)
     }
+    /// Consulta a disponibilidade do serviço NF-e (`NFeStatusServico4`) para a
+    /// UF informada no ambiente configurado, validando o retorno conforme `retConsStatServ`.
+    pub fn query_service_status(
+        &self,
+        query: &NfeServiceStatusQuery,
+    ) -> Result<NfeServiceStatusResult, NfeError> {
+        let payload = query.to_xml(self.endpoint.environment())?;
+        let response = self.send(&SefazOperation::service_status(), &payload)?;
+        response.parse_service_status()
+    }
     /// Registra evento de cancelamento (tpEvento=110111), assinado com a chave
     /// A1 carregada em memória. Não envia nada além do endpoint configurado.
     pub fn cancel(
@@ -499,6 +520,27 @@ pub struct NfeInutilization {
     pub initial_number: u32,
     pub final_number: u32,
     pub justification: String,
+}
+
+/// Pedido de consulta de status do serviço NF-e (`NFeStatusServico4`, leiaute 4.00).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeServiceStatusQuery {
+    pub c_uf: String,
+}
+
+impl NfeServiceStatusQuery {
+    pub fn new(c_uf: impl Into<String>) -> Self {
+        Self { c_uf: c_uf.into() }
+    }
+
+    /// Serializa `consStatServ` v4.00 para o ambiente informado, validando `cUF`
+    /// conforme a tabela IBGE (`TCodUfIBGE`).
+    pub fn to_xml(&self, environment: SefazEnvironment) -> Result<String, NfeError> {
+        if !valid_state_code(&self.c_uf) {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(SefazOperation::service_status().request_payload(environment, &self.c_uf))
+    }
 }
 
 impl NfeInutilization {
@@ -674,9 +716,13 @@ fn valid_state_code(code: &str) -> bool {
 }
 
 fn valid_justification(value: &str) -> bool {
+    valid_tstring(value, 15, 255)
+}
+
+fn valid_tstring(value: &str, min_len: usize, max_len: usize) -> bool {
     let count = value.chars().count();
-    // TJust restricts TString to Latin-1 without leading/trailing spaces.
-    (15..=255).contains(&count)
+    // TString restricts characters to Latin-1 printable range without leading/trailing spaces.
+    (min_len..=max_len).contains(&count)
         && !value.starts_with(' ')
         && !value.ends_with(' ')
         && value
@@ -753,6 +799,37 @@ impl SefazResponse {
     pub fn parse(&self, service: SefazService) -> Result<SefazServiceResult, NfeError> {
         parse_sefaz_response(self, service)
     }
+
+    /// Interpreta e valida integralmente o retorno `retConsStatServ` v4.00 ou SOAP Fault.
+    pub fn parse_service_status(&self) -> Result<NfeServiceStatusResult, NfeError> {
+        parse_service_status_response(self)
+    }
+}
+
+/// Resultado tipado e validado de `NFeStatusServico4` (`retConsStatServ` v4.00)
+/// ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeServiceStatusResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub tp_amb: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub c_uf: Option<String>,
+    pub dh_recbto: Option<String>,
+    pub t_med: Option<u16>,
+    pub dh_retorno: Option<String>,
+    pub x_obs: Option<String>,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeServiceStatusResult {
+    /// Indica se o retorno confirma serviço em operação (`cStat == "107"`, sem SOAP Fault).
+    pub fn is_in_operation(&self) -> bool {
+        self.soap_fault.is_none() && self.c_stat.as_deref() == Some("107")
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SefazServiceResult {
@@ -787,10 +864,12 @@ pub struct SefazSoapFault {
     pub code: Option<String>,
     pub reason: Option<String>,
 }
-fn parse_sefaz_response(
+fn parse_soap_body<T>(
     response: &SefazResponse,
     service: SefazService,
-) -> Result<SefazServiceResult, NfeError> {
+    on_fault: impl FnOnce(SefazSoapFault) -> T,
+    on_payload: impl FnOnce(ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>) -> Result<T, NfeError>,
+) -> Result<T, NfeError> {
     use ua_cryptography_xml_c14n::roxmltree::Document;
     if response.body.len() as u64 > MAX_RESPONSE_BYTES {
         return Err(NfeError::SefazResponseTooLarge);
@@ -815,31 +894,17 @@ fn parse_sefaz_response(
             && n.tag_name().name() == "Fault"
             && n.tag_name().namespace() == Some(SOAP12_NAMESPACE)
     }) {
-        return Ok(SefazServiceResult {
-            service,
-            environment: response.environment,
-            http_status: response.status,
-            tp_amb: None,
-            c_stat: None,
-            x_motivo: None,
-            n_rec: None,
-            access_key: None,
-            protocol: None,
-            protocol_c_stat: None,
-            protocol_x_motivo: None,
-            soap_fault: Some(SefazSoapFault {
-                code: descendant_text(fault, "Value"),
-                reason: descendant_text(fault, "Text"),
-            }),
-        });
+        return Ok(on_fault(SefazSoapFault {
+            code: descendant_text(fault, "Value"),
+            reason: descendant_text(fault, "Text"),
+        }));
     }
-    let result = body.descendants().find(|n| {
+    if let Some(root) = body.descendants().find(|n| {
         n.is_element()
             && n.tag_name().name() == service.result_root()
             && n.tag_name().namespace() == Some(NFE_NAMESPACE)
-    });
-    if let Some(root) = result {
-        return Ok(result_from_node(root, service, response));
+    }) {
+        return on_payload(root);
     }
     let wrapper = body
         .descendants()
@@ -857,7 +922,157 @@ fn parse_sefaz_response(
     {
         return Err(NfeError::InvalidSefazResponse);
     }
-    Ok(result_from_node(root, service, response))
+    on_payload(root)
+}
+
+fn parse_sefaz_response(
+    response: &SefazResponse,
+    service: SefazService,
+) -> Result<SefazServiceResult, NfeError> {
+    parse_soap_body(
+        response,
+        service,
+        |fault| SefazServiceResult {
+            service,
+            environment: response.environment,
+            http_status: response.status,
+            tp_amb: None,
+            c_stat: None,
+            x_motivo: None,
+            n_rec: None,
+            access_key: None,
+            protocol: None,
+            protocol_c_stat: None,
+            protocol_x_motivo: None,
+            soap_fault: Some(fault),
+        },
+        |root| Ok(result_from_node(root, service, response)),
+    )
+}
+
+fn parse_service_status_response(
+    response: &SefazResponse,
+) -> Result<NfeServiceStatusResult, NfeError> {
+    const EXPECTED_FIELDS: [&str; 9] = [
+        "tpAmb",
+        "verAplic",
+        "cStat",
+        "xMotivo",
+        "cUF",
+        "dhRecbto",
+        "tMed",
+        "dhRetorno",
+        "xObs",
+    ];
+    parse_soap_body(
+        response,
+        SefazService::ServiceStatus,
+        |fault| NfeServiceStatusResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            tp_amb: None,
+            ver_aplic: None,
+            c_stat: None,
+            x_motivo: None,
+            c_uf: None,
+            dh_recbto: None,
+            t_med: None,
+            dh_retorno: None,
+            x_obs: None,
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "4.00")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            let mut values: [Option<String>; 9] = Default::default();
+            let mut last_idx: Option<usize> = None;
+            for child in root.children().filter(|n| n.is_element()) {
+                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                let idx = EXPECTED_FIELDS
+                    .iter()
+                    .position(|name| *name == child.tag_name().name())
+                    .ok_or(NfeError::InvalidSefazResponse)?;
+                if last_idx.is_some_and(|prev| idx <= prev) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                last_idx = Some(idx);
+                values[idx] = Some(child.text().unwrap_or("").to_owned());
+            }
+
+            let [tp_amb, ver_aplic, c_stat, x_motivo, c_uf, dh_recbto, t_med_raw, dh_retorno, x_obs] =
+                values;
+
+            let tp_amb = tp_amb.ok_or(NfeError::InvalidSefazResponse)?;
+            if !matches!(tp_amb.as_str(), "1" | "2") {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+            if tp_amb != response.environment.tp_amb() {
+                return Err(NfeError::SefazEnvironmentMismatch);
+            }
+
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| (3..=4).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_uf = c_uf
+                .filter(|v| valid_state_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let dh_recbto = dh_recbto
+                .filter(|v| valid_event_datetime(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            let t_med = match t_med_raw {
+                Some(raw) => {
+                    if !(1..=4).contains(&raw.len()) || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    Some(
+                        raw.parse::<u16>()
+                            .map_err(|_| NfeError::InvalidSefazResponse)?,
+                    )
+                }
+                None => None,
+            };
+            if let Some(ref dh_ret) = dh_retorno {
+                if !valid_event_datetime(dh_ret) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+            }
+            if let Some(ref obs) = x_obs {
+                if !valid_tstring(obs, 1, 255) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+            }
+
+            Ok(NfeServiceStatusResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                tp_amb: Some(tp_amb),
+                ver_aplic: Some(ver_aplic),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                c_uf: Some(c_uf),
+                dh_recbto: Some(dh_recbto),
+                t_med,
+                dh_retorno,
+                x_obs,
+                soap_fault: None,
+            })
+        },
+    )
 }
 fn result_from_node(
     root: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
@@ -1117,6 +1332,29 @@ pub(crate) mod tests {
         );
     }
     pub(crate) fn local_mtls_client() -> (SefazClient, std::thread::JoinHandle<String>) {
+        local_mtls_client_with_responder(|request| {
+            let (result_root, root_attrs, status_xml) = if request.contains("<envEvento") {
+                ("retEnvEvento", "", "<cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><nProt>135260000000003</nProt></infEvento></retEvento>")
+            } else if request.contains("<inutNFe") {
+                ("retInutNFe", "", "<infInut><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>102</cStat><xMotivo>Inutilizacao homologada</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut>")
+            } else if request.contains("<consStatServ") {
+                ("retConsStatServ", " versao=\"4.00\"", "<verAplic>SVRS2026</verAplic><cStat>107</cStat><xMotivo>Servico em Operacao</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><tMed>1</tMed>")
+            } else if request.contains("<consReciNFe") {
+                ("retConsReciNFe", "", "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
+            } else if request.contains("<consSitNFe") {
+                ("retConsSitNFe", "", "<cStat>100</cStat><xMotivo>Autorizado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000002</nProt></infProt></protNFe>")
+            } else {
+                ("retEnviNFe", "", "<cStat>103</cStat><xMotivo>Lote recebido</xMotivo><infRec><nRec>123456789012345</nRec></infRec>")
+            };
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><{result_root} xmlns=\"{NFE_NAMESPACE}\"{root_attrs}><tpAmb>2</tpAmb>{status_xml}</{result_root}></nfeResultMsg></s:Body></s:Envelope>"
+            )
+        })
+    }
+
+    fn local_mtls_client_with_responder(
+        responder: impl FnOnce(&str) -> String + Send + 'static,
+    ) -> (SefazClient, std::thread::JoinHandle<String>) {
         use openssl::{
             asn1::Asn1Time,
             hash::MessageDigest,
@@ -1233,20 +1471,7 @@ pub(crate) mod tests {
                 }
             }
             let request = String::from_utf8_lossy(&bytes).into_owned();
-            let (result_root, status_xml) = if request.contains("<envEvento") {
-                ("retEnvEvento", "<cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><nProt>135260000000003</nProt></infEvento></retEvento>")
-            } else if request.contains("<inutNFe") {
-                ("retInutNFe", "<infInut><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>102</cStat><xMotivo>Inutilizacao homologada</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut>")
-            } else if request.contains("<consReciNFe") {
-                ("retConsReciNFe", "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
-            } else if request.contains("<consSitNFe") {
-                ("retConsSitNFe", "<cStat>100</cStat><xMotivo>Autorizado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000002</nProt></infProt></protNFe>")
-            } else {
-                ("retEnviNFe", "<cStat>103</cStat><xMotivo>Lote recebido</xMotivo><infRec><nRec>123456789012345</nRec></infRec>")
-            };
-            let response_body = format!(
-                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><{result_root} xmlns=\"{NFE_NAMESPACE}\"><tpAmb>2</tpAmb>{status_xml}</{result_root}></nfeResultMsg></s:Body></s:Envelope>"
-            );
+            let response_body = responder(&request);
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1697,6 +1922,164 @@ pub(crate) mod tests {
             Err(NfeError::InvalidSefazRequest)
         );
     }
+    #[test]
+    fn service_status_request_and_response_pass_official_schemas_over_local_mtls() {
+        let (client, server) = local_mtls_client();
+        let query = NfeServiceStatusQuery::new("35");
+        let result = client.query_service_status(&query).unwrap();
+        let request = server.join().unwrap();
+
+        assert!(result.is_in_operation());
+        assert_eq!(result.environment, SefazEnvironment::Homologation);
+        assert_eq!(result.http_status, 200);
+        assert_eq!(result.version.as_deref(), Some("4.00"));
+        assert_eq!(result.tp_amb.as_deref(), Some("2"));
+        assert_eq!(result.ver_aplic.as_deref(), Some("SVRS2026"));
+        assert_eq!(result.c_stat.as_deref(), Some("107"));
+        assert_eq!(result.x_motivo.as_deref(), Some("Servico em Operacao"));
+        assert_eq!(result.c_uf.as_deref(), Some("35"));
+        assert_eq!(
+            result.dh_recbto.as_deref(),
+            Some("2026-12-01T12:00:00-03:00")
+        );
+        assert_eq!(result.t_med, Some(1));
+        assert!(result.dh_retorno.is_none());
+        assert!(result.x_obs.is_none());
+        assert!(result.soap_fault.is_none());
+
+        assert!(request.contains("application/soap+xml"));
+        assert!(request.contains("NFeStatusServico4/nfeStatusServicoNF"));
+
+        let soap_request = request.split_once("\r\n\r\n").unwrap().1;
+        let soap = ua_cryptography_xml_c14n::roxmltree::Document::parse(soap_request).unwrap();
+        let envelope = soap.root_element();
+        assert!(envelope.has_tag_name((SOAP12_NAMESPACE, "Envelope")));
+        let body = envelope.first_element_child().unwrap();
+        assert!(body.has_tag_name((SOAP12_NAMESPACE, "Body")));
+        let message = body.first_element_child().unwrap();
+        assert!(message.has_tag_name((
+            SefazService::ServiceStatus.service_namespace().as_str(),
+            "nfeDadosMsg"
+        )));
+        let payload = message.first_element_child().unwrap();
+        assert!(payload.has_tag_name((NFE_NAMESPACE, "consStatServ")));
+        let request_xml = &soap_request[payload.range()];
+        let request_schema = super::super::tests::validate_test_xsd(
+            request_xml,
+            "StatusServico_NFe_v4.00/consStatServ_v4.00.xsd",
+        );
+        assert!(
+            request_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&request_schema.stderr)
+        );
+
+        let response_xml = "<retConsStatServ xmlns=\"http://www.portalfiscal.inf.br/nfe\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>107</cStat><xMotivo>Servico em Operacao</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><tMed>1</tMed></retConsStatServ>";
+        let response_schema = super::super::tests::validate_test_xsd(
+            response_xml,
+            "StatusServico_NFe_v4.00/retConsStatServ_v4.00.xsd",
+        );
+        assert!(
+            response_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&response_schema.stderr)
+        );
+
+        let embedded_maintenance = format!(
+            "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg xmlns=\"http://www.portalfiscal.inf.br/nfe/wsdl/NFeStatusServico4\">&lt;retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"&gt;&lt;tpAmb&gt;1&lt;/tpAmb&gt;&lt;verAplic&gt;SVRS2026&lt;/verAplic&gt;&lt;cStat&gt;108&lt;/cStat&gt;&lt;xMotivo&gt;Servico Paralisado Momentaneamente&lt;/xMotivo&gt;&lt;cUF&gt;43&lt;/cUF&gt;&lt;dhRecbto&gt;2026-12-01T12:00:00-03:00&lt;/dhRecbto&gt;&lt;dhRetorno&gt;2026-12-01T14:00:00-03:00&lt;/dhRetorno&gt;&lt;xObs&gt;Manutencao programada&lt;/xObs&gt;&lt;/retConsStatServ&gt;</nfeResultMsg></s:Body></s:Envelope>"
+        );
+        let maintenance_response = SefazResponse {
+            environment: SefazEnvironment::Production,
+            status: 200,
+            body: embedded_maintenance,
+        };
+        let maintenance = maintenance_response.parse_service_status().unwrap();
+        assert!(!maintenance.is_in_operation());
+        assert_eq!(maintenance.c_stat.as_deref(), Some("108"));
+        assert_eq!(maintenance.c_uf.as_deref(), Some("43"));
+        assert_eq!(
+            maintenance.dh_retorno.as_deref(),
+            Some("2026-12-01T14:00:00-03:00")
+        );
+        assert_eq!(maintenance.x_obs.as_deref(), Some("Manutencao programada"));
+        assert_eq!(maintenance.t_med, None);
+        let generic = maintenance_response
+            .parse(SefazService::ServiceStatus)
+            .unwrap();
+        assert_eq!(generic.c_stat.as_deref(), Some("108"));
+    }
+
+    #[test]
+    fn service_status_rejects_invalid_inputs_and_malformed_or_mismatched_responses() {
+        for invalid_uf in ["", "3", "90", "91", "99", "SP", "35<script>"] {
+            assert_eq!(
+                NfeServiceStatusQuery::new(invalid_uf).to_xml(SefazEnvironment::Homologation),
+                Err(NfeError::InvalidSefazRequest),
+                "expected rejection for cUF={invalid_uf}"
+            );
+        }
+
+        let invalid_request_schema = super::super::tests::validate_test_xsd(
+            "<consStatServ xmlns=\"http://www.portalfiscal.inf.br/nfe\" versao=\"4.00\"><tpAmb>2</tpAmb><cUF>99</cUF><xServ>STATUS</xServ></consStatServ>",
+            "StatusServico_NFe_v4.00/consStatServ_v4.00.xsd",
+        );
+        assert!(!invalid_request_schema.status.success());
+
+        let (mismatch_client, mismatch_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>1</tpAmb><verAplic>SVRS2026</verAplic><cStat>107</cStat><xMotivo>Servico em Operacao</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto></retConsStatServ></nfeResultMsg></s:Body></s:Envelope>"
+            )
+        });
+        assert_eq!(
+            mismatch_client.query_service_status(&NfeServiceStatusQuery::new("35")),
+            Err(NfeError::SefazEnvironmentMismatch)
+        );
+        let _ = mismatch_server.join().unwrap();
+
+        let (fault_client, fault_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><s:Fault><s:Code><s:Value>s:Receiver</s:Value></s:Code><s:Reason><s:Text xml:lang=\"pt\">Indisponivel</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>"
+            )
+        });
+        let fault = fault_client
+            .query_service_status(&NfeServiceStatusQuery::new("35"))
+            .unwrap();
+        let _ = fault_server.join().unwrap();
+        assert!(!fault.is_in_operation());
+        assert_eq!(
+            fault.soap_fault.as_ref().and_then(|f| f.reason.as_deref()),
+            Some("Indisponivel")
+        );
+
+        let wrap = |inner: &str| {
+            SefazResponse {
+            environment: SefazEnvironment::Homologation,
+            status: 200,
+            body: format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{inner}</nfeResultMsg></s:Body></s:Envelope>"
+            ),
+        }
+        };
+        for bad_payload in [
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"3.10\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"urn:attacker\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>10</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>99</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-02-30T12:00:00-03:00</dhRecbto></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><tMed>abc</tMed></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><tMed>12345</tMed></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><cStat>107</cStat><verAplic>SVRS</verAplic><xMotivo>Ok</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto></retConsStatServ>"),
+            format!("<retConsStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>2</tpAmb><verAplic>SVRS</verAplic><cStat>107</cStat><xMotivo>Ok</xMotivo><cUF>35</cUF></retConsStatServ>"),
+        ] {
+            assert_eq!(
+                wrap(&bad_payload).parse_service_status(),
+                Err(NfeError::InvalidSefazResponse),
+                "expected rejection for payload={bad_payload}"
+            );
+        }
+    }
+
     #[test]
     fn rejects_invalid_receipt_and_access_key_inputs() {
         assert!(!valid_numeric_identifier("12<script>", 15));

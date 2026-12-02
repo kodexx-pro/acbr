@@ -33,6 +33,7 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [x] Transporte SOAP 1.2 via mTLS com TLS mínimo 1.2, timeout configurável, sem redirecionamento e tamanho máximo de resposta.
 - [x] Exigir ambiente e URL HTTPS explicitamente; não há fallback de endpoint nem seleção implícita. Namespace e ação são definidos pelas operações suportadas.
 - [x] Implementar autorização de lote (`enviNFe`, 1–50 documentos; síncrono limitado a 1), retorno de autorização (`consReciNFe`) e consulta de protocolo (`consSitNFe`), assinando as NF-e do lote com A1.
+- [x] Implementar consulta de status do serviço (`NFeStatusServico4`, `nfeStatusServicoNF`) com `NfeServiceStatusQuery`, validação estrita de `retConsStatServ` (`NfeServiceStatusResult`) e testes contra XSD oficiais SVRS/PRNFE em servidor mTLS local.
 - [x] Implementar registro de cancelamento (`envEvento`, evento 110111) com `infEvento` assinado por A1, validação dos dados essenciais e leitura do resultado `retEnvEvento/retEvento/infEvento`.
 - [x] Validar `detEvento`, `evento` e `envEvento` do cancelamento 110111 com XSD oficiais e verificar a assinatura dentro do SOAP em teste local.
 - [x] Implementar inutilização síncrona (`NFeInutilizacao4`, método `nfeInutilizacaoNF`) para modelos 55/65; assinar `infInut`, verificar faixa até 10.000 e interpretar status/motivo/protocolo em `retInutNFe`.
@@ -41,7 +42,7 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [x] Interpretar `retEnviNFe`, `retConsReciNFe`, `retConsSitNFe`, `infProt` e SOAP Fault em resultado estruturado, limitando tamanho e texto e conferindo namespace e ambiente retornado.
 - [x] Interpretar resultado básico do evento (`retEnvEvento/retEvento/infEvento`); o extrator expõe status, motivo, chave e protocolo quando presentes.
 - [ ] Implementar configuração/registro versionado de endpoints por UF, autorizador, serviço e ambiente; a aplicação deve consultar as listas oficiais vigentes.
-- [ ] Completar os campos de protocolo e os códigos/motivos de rejeição e cobrir variantes de todas as UFs/autorizadores; adicionar eventos além do cancelamento, status, cadastro e distribuição.
+- [ ] Completar os campos de protocolo e os códigos/motivos de rejeição e cobrir variantes de todas as UFs/autorizadores; adicionar eventos além do cancelamento, consulta de cadastro e distribuição.
 - [ ] Implementar política explícita de retry/idempotência e fluxos de contingência; erros de transporte permanecem genéricos, sem ecoar payload ou credenciais.
 - [x] Testar SOAP 1.2/mTLS com certificado de teste em servidor HTTPS local e validação XSD offline.
 - [ ] Ampliar contratos de resposta para UFs/autorizadores e homologar em ambiente SEFAZ.
