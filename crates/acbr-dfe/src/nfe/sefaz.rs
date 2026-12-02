@@ -159,6 +159,7 @@ pub enum SefazService {
     AuthorizationReturn,
     ProtocolQuery,
     ServiceStatus,
+    RegistrationQuery,
     EventReception,
     Inutilization,
 }
@@ -169,6 +170,7 @@ impl SefazService {
             Self::AuthorizationReturn => "NFeRetAutorizacao4",
             Self::ProtocolQuery => "NFeConsultaProtocolo4",
             Self::ServiceStatus => "NFeStatusServico4",
+            Self::RegistrationQuery => "CadConsultaCadastro4",
             Self::EventReception => "NFeRecepcaoEvento4",
             Self::Inutilization => "NFeInutilizacao4",
         }
@@ -179,6 +181,7 @@ impl SefazService {
             Self::AuthorizationReturn => "nfeRetAutorizacaoLote",
             Self::ProtocolQuery => "nfeConsultaNF",
             Self::ServiceStatus => "nfeStatusServicoNF",
+            Self::RegistrationQuery => "consultaCadastro",
             Self::EventReception => "nfeRecepcaoEvento",
             Self::Inutilization => "nfeInutilizacaoNF",
         }
@@ -189,6 +192,7 @@ impl SefazService {
             Self::AuthorizationReturn => "consReciNFe",
             Self::ProtocolQuery => "consSitNFe",
             Self::ServiceStatus => "consStatServ",
+            Self::RegistrationQuery => "ConsCad",
             Self::EventReception => "envEvento",
             Self::Inutilization => "inutNFe",
         }
@@ -199,8 +203,18 @@ impl SefazService {
             Self::AuthorizationReturn => "retConsReciNFe",
             Self::ProtocolQuery => "retConsSitNFe",
             Self::ServiceStatus => "retConsStatServ",
+            Self::RegistrationQuery => "retConsCad",
             Self::EventReception => "retEnvEvento",
             Self::Inutilization => "retInutNFe",
+        }
+    }
+    fn is_result_wrapper(self, name: &str) -> bool {
+        match self {
+            Self::RegistrationQuery => matches!(
+                name,
+                "nfeResultMsg" | "consultaCadastroResult" | "consultaCadastro4Result"
+            ),
+            _ => name == "nfeResultMsg",
         }
     }
     fn service_namespace(self) -> String {
@@ -238,6 +252,11 @@ impl SefazOperation {
     pub const fn service_status() -> Self {
         Self {
             service: SefazService::ServiceStatus,
+        }
+    }
+    pub const fn registration_query() -> Self {
+        Self {
+            service: SefazService::RegistrationQuery,
         }
     }
     pub const fn event_reception() -> Self {
@@ -286,6 +305,7 @@ impl SefazOperation {
             SefazService::AuthorizationReturn => format!("<consReciNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><nRec>{}</nRec></consReciNFe>", xml_escape(input)),
             SefazService::ProtocolQuery => format!("<consSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>{}</chNFe></consSitNFe>", xml_escape(input)),
             SefazService::ServiceStatus => format!("<consStatServ xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><cUF>{}</cUF><xServ>STATUS</xServ></consStatServ>", xml_escape(input)),
+            SefazService::RegistrationQuery => input.to_owned(),
             SefazService::EventReception => input.to_owned(),
             SefazService::Inutilization => input.to_owned(),
         }
@@ -410,6 +430,16 @@ impl SefazClient {
         let payload = query.to_xml(self.endpoint.environment())?;
         let response = self.send(&SefazOperation::service_status(), &payload)?;
         response.parse_service_status()
+    }
+    /// Consulta o cadastro de contribuintes do ICMS (`CadConsultaCadastro4`, leiaute 2.00)
+    /// para a UF informada no endpoint configurado, validando pedido e retorno `retConsCad`.
+    pub fn query_registration(
+        &self,
+        query: &NfeRegistrationQuery,
+    ) -> Result<NfeRegistrationResult, NfeError> {
+        let payload = query.to_xml()?;
+        let response = self.send(&SefazOperation::registration_query(), &payload)?;
+        response.parse_registration_query()
     }
     /// Registra evento de cancelamento (tpEvento=110111), assinado com a chave
     /// A1 carregada em memória. Não envia nada além do endpoint configurado.
@@ -540,6 +570,85 @@ impl NfeServiceStatusQuery {
             return Err(NfeError::InvalidSefazRequest);
         }
         Ok(SefazOperation::service_status().request_payload(environment, &self.c_uf))
+    }
+}
+
+/// Filtro exclusivo da consulta de cadastro (`ConsCad/infCons`: `IE`, `CNPJ` ou `CPF`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NfeRegistrationFilter {
+    Ie(String),
+    Cnpj(String),
+    Cpf(String),
+}
+
+/// Pedido de consulta ao cadastro de contribuintes do ICMS (`CadConsultaCadastro4`, leiaute 2.00).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeRegistrationQuery {
+    pub uf: String,
+    pub filter: NfeRegistrationFilter,
+}
+
+impl NfeRegistrationQuery {
+    pub fn by_ie(uf: impl Into<String>, ie: impl Into<String>) -> Self {
+        Self {
+            uf: uf.into(),
+            filter: NfeRegistrationFilter::Ie(ie.into()),
+        }
+    }
+
+    pub fn by_cnpj(uf: impl Into<String>, cnpj: impl Into<String>) -> Self {
+        Self {
+            uf: uf.into(),
+            filter: NfeRegistrationFilter::Cnpj(cnpj.into()),
+        }
+    }
+
+    pub fn by_cpf(uf: impl Into<String>, cpf: impl Into<String>) -> Self {
+        Self {
+            uf: uf.into(),
+            filter: NfeRegistrationFilter::Cpf(cpf.into()),
+        }
+    }
+
+    /// Serializa `ConsCad` v2.00 validando `UF` (`TUfCons`) e o argumento de pesquisa.
+    pub fn to_xml(&self) -> Result<String, NfeError> {
+        self.validate()?;
+        let filter_xml = match &self.filter {
+            NfeRegistrationFilter::Ie(ie) => format!("<IE>{ie}</IE>"),
+            NfeRegistrationFilter::Cnpj(cnpj) => format!("<CNPJ>{cnpj}</CNPJ>"),
+            NfeRegistrationFilter::Cpf(cpf) => format!("<CPF>{cpf}</CPF>"),
+        };
+        Ok(format!(
+            "<ConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><xServ>CONS-CAD</xServ><UF>{}</UF>{filter_xml}</infCons></ConsCad>",
+            self.uf
+        ))
+    }
+
+    fn validate(&self) -> Result<(), NfeError> {
+        if !valid_uf_sigla_cons(&self.uf) {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        let valid_filter = match &self.filter {
+            NfeRegistrationFilter::Ie(ie) => {
+                (2..=14).contains(&ie.len())
+                    && ie.bytes().all(|b| b.is_ascii_digit())
+                    && if self.uf == "SU" {
+                        crate::util::validar_isuf(ie)
+                    } else {
+                        crate::util::validar_ie_dfe(ie, &self.uf)
+                    }
+            }
+            NfeRegistrationFilter::Cnpj(cnpj) => valid_cnpj_identifier(cnpj),
+            NfeRegistrationFilter::Cpf(cpf) => {
+                cpf.len() == 11
+                    && cpf.bytes().all(|b| b.is_ascii_digit())
+                    && crate::util::validar_cpf_dfe(cpf)
+            }
+        };
+        if !valid_filter {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(())
     }
 }
 
@@ -739,29 +848,55 @@ fn valid_event_datetime(value: &str) -> bool {
     let bytes = value.as_bytes();
     if !value.is_ascii()
         || bytes.len() != 25
-        || bytes.get(4) != Some(&b'-')
-        || bytes.get(7) != Some(&b'-')
         || bytes.get(10) != Some(&b'T')
         || bytes.get(13) != Some(&b':')
         || bytes.get(16) != Some(&b':')
     {
         return false;
     }
-    if ![0..4, 5..7, 8..10, 11..13, 14..16, 17..19, 20..22]
-        .into_iter()
-        .all(|range| bytes[range].iter().all(u8::is_ascii_digit))
+    if !valid_calendar_date(&value[..10], 2000..=2099)
+        || ![11..13, 14..16, 17..19, 20..22]
+            .into_iter()
+            .all(|range| bytes[range].iter().all(u8::is_ascii_digit))
     {
         return false;
     }
-    let year = value[0..4].parse::<u32>().ok();
-    let month = value[5..7].parse::<u32>().ok();
-    let day = value[8..10].parse::<u32>().ok();
-    let hour = value[11..13].parse::<u32>().ok();
-    let minute = value[14..16].parse::<u32>().ok();
-    let second = value[17..19].parse::<u32>().ok();
-    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) =
-        (year, month, day, hour, minute, second)
-    else {
+    let (Some(hour), Some(minute), Some(second)) = (
+        value[11..13].parse::<u32>().ok(),
+        value[14..16].parse::<u32>().ok(),
+        value[17..19].parse::<u32>().ok(),
+    ) else {
+        return false;
+    };
+    // TDateTimeUTC uses seconds and whole-hour offsets from -11:00 to +12:00.
+    hour <= 23
+        && minute <= 59
+        && second <= 59
+        && &value[22..] == ":00"
+        && match bytes[19] {
+            b'+' => &value[20..22] <= "12",
+            b'-' => &value[20..22] <= "11",
+            _ => false,
+        }
+}
+
+fn valid_calendar_date(value: &str, year_range: core::ops::RangeInclusive<u32>) -> bool {
+    let bytes = value.as_bytes();
+    if !value.is_ascii()
+        || bytes.len() != 10
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+        || ![0..4, 5..7, 8..10]
+            .into_iter()
+            .all(|range| bytes[range].iter().all(u8::is_ascii_digit))
+    {
+        return false;
+    }
+    let (Some(year), Some(month), Some(day)) = (
+        value[0..4].parse::<u32>().ok(),
+        value[5..7].parse::<u32>().ok(),
+        value[8..10].parse::<u32>().ok(),
+    ) else {
         return false;
     };
     let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
@@ -772,18 +907,112 @@ fn valid_event_datetime(value: &str) -> bool {
         2 => 28,
         _ => return false,
     };
-    // TDateTimeUTC uses seconds and whole-hour offsets from -11:00 to +12:00.
-    (2000..=2099).contains(&year)
-        && (1..=days_in_month).contains(&day)
-        && hour <= 23
-        && minute <= 59
-        && second <= 59
-        && &value[22..] == ":00"
-        && match bytes[19] {
-            b'+' => &value[20..22] <= "12",
-            b'-' => &value[20..22] <= "11",
+    year_range.contains(&year) && (1..=days_in_month).contains(&day)
+}
+
+fn valid_xsd_date(value: &str) -> bool {
+    valid_calendar_date(value, 1800..=2099)
+}
+
+fn valid_xsd_datetime(value: &str) -> bool {
+    if !value.is_ascii() || value.len() < 19 {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    if bytes.get(10) != Some(&b'T')
+        || bytes.get(13) != Some(&b':')
+        || bytes.get(16) != Some(&b':')
+        || !valid_calendar_date(&value[..10], 1900..=2099)
+        || ![11..13, 14..16, 17..19]
+            .into_iter()
+            .all(|range| bytes[range].iter().all(u8::is_ascii_digit))
+    {
+        return false;
+    }
+    let (Some(hour), Some(minute), Some(second)) = (
+        value[11..13].parse::<u32>().ok(),
+        value[14..16].parse::<u32>().ok(),
+        value[17..19].parse::<u32>().ok(),
+    ) else {
+        return false;
+    };
+    if hour > 23 || minute > 59 || second > 59 {
+        return false;
+    }
+    let mut rest = &value[19..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return false;
+        }
+        rest = &after_dot[frac_len..];
+    }
+    if rest.is_empty() || rest == "Z" {
+        return true;
+    }
+    let rb = rest.as_bytes();
+    rb.len() == 6
+        && matches!(rb[0], b'+' | b'-')
+        && rb[3] == b':'
+        && rb[1..3].iter().all(u8::is_ascii_digit)
+        && rb[4..6].iter().all(u8::is_ascii_digit)
+        && match (rest[1..3].parse::<u32>(), rest[4..6].parse::<u32>()) {
+            (Ok(tz_h), Ok(tz_m)) => tz_h < 14 && tz_m <= 59 || (tz_h == 14 && tz_m == 0),
             _ => false,
         }
+}
+
+fn valid_uf_sigla(code: &str) -> bool {
+    matches!(
+        code,
+        "AC" | "AL"
+            | "AM"
+            | "AP"
+            | "BA"
+            | "CE"
+            | "DF"
+            | "ES"
+            | "GO"
+            | "MA"
+            | "MG"
+            | "MS"
+            | "MT"
+            | "PA"
+            | "PB"
+            | "PE"
+            | "PI"
+            | "PR"
+            | "RJ"
+            | "RN"
+            | "RO"
+            | "RR"
+            | "RS"
+            | "SC"
+            | "SE"
+            | "SP"
+            | "TO"
+    )
+}
+
+fn valid_uf_sigla_cons(code: &str) -> bool {
+    code == "SU" || valid_uf_sigla(code)
+}
+
+fn valid_t_ie(value: &str) -> bool {
+    value == "ISENTO"
+        || ((2..=14).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn valid_t_cnpj_var(value: &str) -> bool {
+    value.len() == 14
+        && value.as_bytes()[..12]
+            .iter()
+            .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        && value.as_bytes()[12..].iter().all(u8::is_ascii_digit)
+}
+
+fn valid_t_cpf_var(value: &str) -> bool {
+    (3..=11).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Resposta bruta do serviço. Pode conter dados fiscais; evite imprimi-la em
@@ -803,6 +1032,77 @@ impl SefazResponse {
     /// Interpreta e valida integralmente o retorno `retConsStatServ` v4.00 ou SOAP Fault.
     pub fn parse_service_status(&self) -> Result<NfeServiceStatusResult, NfeError> {
         parse_service_status_response(self)
+    }
+
+    /// Interpreta e valida integralmente o retorno `retConsCad` v2.00 ou SOAP Fault.
+    pub fn parse_registration_query(&self) -> Result<NfeRegistrationResult, NfeError> {
+        parse_registration_query_response(self)
+    }
+}
+
+/// Endereço opcional retornado em `retConsCad/infCons/infCad/ender`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeRegistrationAddress {
+    pub x_lgr: Option<String>,
+    pub nro: Option<String>,
+    pub x_cpl: Option<String>,
+    pub x_bairro: Option<String>,
+    pub c_mun: Option<String>,
+    pub x_mun: Option<String>,
+    pub cep: Option<String>,
+}
+
+/// Ocorrência cadastral retornada em `retConsCad/infCons/infCad`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeRegistrationRecord {
+    pub ie: String,
+    pub cnpj: Option<String>,
+    pub cpf: Option<String>,
+    pub uf: String,
+    pub c_sit: u8,
+    pub ind_cred_nfe: u8,
+    pub ind_cred_cte: u8,
+    pub x_nome: String,
+    pub x_fant: Option<String>,
+    pub x_reg_apur: Option<String>,
+    pub cnae: Option<String>,
+    pub d_ini_ativ: Option<String>,
+    pub d_ult_sit: Option<String>,
+    pub d_baixa: Option<String>,
+    pub ie_unica: Option<String>,
+    pub ie_atual: Option<String>,
+    pub ender: Option<NfeRegistrationAddress>,
+}
+
+impl NfeRegistrationRecord {
+    /// Indica se a inscrição estadual consta como habilitada (`cSit == 1`).
+    pub fn is_enabled(&self) -> bool {
+        self.c_sit == 1
+    }
+}
+
+/// Resultado tipado e validado de `CadConsultaCadastro4` (`retConsCad` v2.00)
+/// ou SOAP Fault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeRegistrationResult {
+    pub environment: SefazEnvironment,
+    pub http_status: u16,
+    pub version: Option<String>,
+    pub ver_aplic: Option<String>,
+    pub c_stat: Option<String>,
+    pub x_motivo: Option<String>,
+    pub uf: Option<String>,
+    pub filter: Option<NfeRegistrationFilter>,
+    pub dh_cons: Option<String>,
+    pub c_uf: Option<String>,
+    pub records: Vec<NfeRegistrationRecord>,
+    pub soap_fault: Option<SefazSoapFault>,
+}
+
+impl NfeRegistrationResult {
+    /// Indica se a consulta retornou ocorrências (`cStat == "111"` ou `"112"`, sem SOAP Fault).
+    pub fn has_matches(&self) -> bool {
+        self.soap_fault.is_none() && matches!(self.c_stat.as_deref(), Some("111" | "112"))
     }
 }
 
@@ -910,7 +1210,7 @@ fn parse_soap_body<T>(
         .descendants()
         .find(|n| {
             n.is_element()
-                && n.tag_name().name() == "nfeResultMsg"
+                && service.is_result_wrapper(n.tag_name().name())
                 && n.tag_name().namespace() == Some(service.service_namespace().as_str())
         })
         .ok_or(NfeError::InvalidSefazResponse)?;
@@ -948,6 +1248,29 @@ fn parse_sefaz_response(
         },
         |root| Ok(result_from_node(root, service, response)),
     )
+}
+
+fn read_ordered_children<'a, const N: usize>(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'a, '_>,
+    expected_fields: [&str; N],
+) -> Result<[Option<String>; N], NfeError> {
+    let mut values: [Option<String>; N] = [const { None }; N];
+    let mut last_idx: Option<usize> = None;
+    for child in node.children().filter(|n| n.is_element()) {
+        if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        let idx = expected_fields
+            .iter()
+            .position(|name| *name == child.tag_name().name())
+            .ok_or(NfeError::InvalidSefazResponse)?;
+        if last_idx.is_some_and(|prev| idx <= prev) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        last_idx = Some(idx);
+        values[idx] = Some(child.text().unwrap_or("").to_owned());
+    }
+    Ok(values)
 }
 
 fn parse_service_status_response(
@@ -989,25 +1312,8 @@ fn parse_service_status_response(
                 .map(str::to_owned)
                 .ok_or(NfeError::InvalidSefazResponse)?;
 
-            let mut values: [Option<String>; 9] = Default::default();
-            let mut last_idx: Option<usize> = None;
-            for child in root.children().filter(|n| n.is_element()) {
-                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
-                    return Err(NfeError::InvalidSefazResponse);
-                }
-                let idx = EXPECTED_FIELDS
-                    .iter()
-                    .position(|name| *name == child.tag_name().name())
-                    .ok_or(NfeError::InvalidSefazResponse)?;
-                if last_idx.is_some_and(|prev| idx <= prev) {
-                    return Err(NfeError::InvalidSefazResponse);
-                }
-                last_idx = Some(idx);
-                values[idx] = Some(child.text().unwrap_or("").to_owned());
-            }
-
             let [tp_amb, ver_aplic, c_stat, x_motivo, c_uf, dh_recbto, t_med_raw, dh_retorno, x_obs] =
-                values;
+                read_ordered_children(root, EXPECTED_FIELDS)?;
 
             let tp_amb = tp_amb.ok_or(NfeError::InvalidSefazResponse)?;
             if !matches!(tp_amb.as_str(), "1" | "2") {
@@ -1074,6 +1380,338 @@ fn parse_service_status_response(
         },
     )
 }
+
+fn parse_registration_query_response(
+    response: &SefazResponse,
+) -> Result<NfeRegistrationResult, NfeError> {
+    parse_soap_body(
+        response,
+        SefazService::RegistrationQuery,
+        |fault| NfeRegistrationResult {
+            environment: response.environment,
+            http_status: response.status,
+            version: None,
+            ver_aplic: None,
+            c_stat: None,
+            x_motivo: None,
+            uf: None,
+            filter: None,
+            dh_cons: None,
+            c_uf: None,
+            records: Vec::new(),
+            soap_fault: Some(fault),
+        },
+        |root| {
+            let version = root
+                .attribute("versao")
+                .filter(|v| *v == "2.00")
+                .map(str::to_owned)
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            let mut children = root.children().filter(|n| n.is_element());
+            let inf_cons = children
+                .next()
+                .filter(|n| {
+                    n.tag_name().name() == "infCons"
+                        && n.tag_name().namespace() == Some(NFE_NAMESPACE)
+                })
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            if children.next().is_some() {
+                return Err(NfeError::InvalidSefazResponse);
+            }
+
+            let mut values: [Option<String>; 6] = [const { None }; 6];
+            let mut filter: Option<NfeRegistrationFilter> = None;
+            let mut records = Vec::new();
+            let mut last_idx: Option<usize> = None;
+
+            for child in inf_cons.children().filter(|n| n.is_element()) {
+                if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                let name = child.tag_name().name();
+                if name == "infCad" {
+                    if last_idx != Some(6) && last_idx != Some(7) {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    last_idx = Some(7);
+                    records.push(parse_cad_record(child)?);
+                    continue;
+                }
+                let idx = match name {
+                    "verAplic" => 0,
+                    "cStat" => 1,
+                    "xMotivo" => 2,
+                    "UF" => 3,
+                    "IE" | "CNPJ" | "CPF" => 4,
+                    "dhCons" => 5,
+                    "cUF" => 6,
+                    _ => return Err(NfeError::InvalidSefazResponse),
+                };
+                if last_idx.is_some_and(|prev| idx <= prev) {
+                    return Err(NfeError::InvalidSefazResponse);
+                }
+                last_idx = Some(idx);
+                let text = child.text().unwrap_or("").to_owned();
+                match idx {
+                    4 => {
+                        filter = Some(match name {
+                            "IE" => {
+                                if !valid_t_ie(&text) {
+                                    return Err(NfeError::InvalidSefazResponse);
+                                }
+                                NfeRegistrationFilter::Ie(text)
+                            }
+                            "CNPJ" => {
+                                if !valid_t_cnpj_var(&text) {
+                                    return Err(NfeError::InvalidSefazResponse);
+                                }
+                                NfeRegistrationFilter::Cnpj(text)
+                            }
+                            _ => {
+                                if !valid_t_cpf_var(&text) {
+                                    return Err(NfeError::InvalidSefazResponse);
+                                }
+                                NfeRegistrationFilter::Cpf(text)
+                            }
+                        });
+                    }
+                    5 => values[4] = Some(text),
+                    6 => values[5] = Some(text),
+                    _ => values[idx] = Some(text),
+                }
+            }
+
+            let [ver_aplic, c_stat, x_motivo, uf, dh_cons, c_uf] = values;
+            let ver_aplic = ver_aplic
+                .filter(|v| valid_tstring(v, 1, 20))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_stat = c_stat
+                .filter(|v| v.len() == 3 && v.bytes().all(|b| b.is_ascii_digit()))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let x_motivo = x_motivo
+                .filter(|v| valid_tstring(v, 1, 255))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let uf = uf
+                .filter(|v| valid_uf_sigla_cons(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let filter = filter.ok_or(NfeError::InvalidSefazResponse)?;
+            let dh_cons = dh_cons
+                .filter(|v| valid_xsd_datetime(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+            let c_uf = c_uf
+                .filter(|v| valid_state_code(v))
+                .ok_or(NfeError::InvalidSefazResponse)?;
+
+            Ok(NfeRegistrationResult {
+                environment: response.environment,
+                http_status: response.status,
+                version: Some(version),
+                ver_aplic: Some(ver_aplic),
+                c_stat: Some(c_stat),
+                x_motivo: Some(x_motivo),
+                uf: Some(uf),
+                filter: Some(filter),
+                dh_cons: Some(dh_cons),
+                c_uf: Some(c_uf),
+                records,
+                soap_fault: None,
+            })
+        },
+    )
+}
+
+fn parse_cad_record(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
+) -> Result<NfeRegistrationRecord, NfeError> {
+    const RECORD_FIELDS: [&str; 16] = [
+        "IE",
+        "",
+        "UF",
+        "cSit",
+        "indCredNFe",
+        "indCredCTe",
+        "xNome",
+        "xFant",
+        "xRegApur",
+        "CNAE",
+        "dIniAtiv",
+        "dUltSit",
+        "dBaixa",
+        "IEUnica",
+        "IEAtual",
+        "ender",
+    ];
+    let mut values: [Option<String>; 15] = [const { None }; 15];
+    let mut cnpj: Option<String> = None;
+    let mut cpf: Option<String> = None;
+    let mut ender: Option<NfeRegistrationAddress> = None;
+    let mut last_idx: Option<usize> = None;
+
+    for child in node.children().filter(|n| n.is_element()) {
+        if child.tag_name().namespace() != Some(NFE_NAMESPACE) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        let name = child.tag_name().name();
+        let idx = if name == "CNPJ" || name == "CPF" {
+            1
+        } else {
+            RECORD_FIELDS
+                .iter()
+                .position(|expected| !expected.is_empty() && *expected == name)
+                .ok_or(NfeError::InvalidSefazResponse)?
+        };
+        if last_idx.is_some_and(|prev| idx <= prev) {
+            return Err(NfeError::InvalidSefazResponse);
+        }
+        last_idx = Some(idx);
+        match idx {
+            1 => {
+                let text = child.text().unwrap_or("").to_owned();
+                if name == "CNPJ" {
+                    if !valid_t_cnpj_var(&text) {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    cnpj = Some(text);
+                } else {
+                    if !valid_t_cpf_var(&text) {
+                        return Err(NfeError::InvalidSefazResponse);
+                    }
+                    cpf = Some(text);
+                }
+            }
+            15 => ender = Some(parse_cad_ender(child)?),
+            _ => values[idx] = Some(child.text().unwrap_or("").to_owned()),
+        }
+    }
+
+    let ie = values[0]
+        .take()
+        .filter(|v| valid_t_ie(v))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    if cnpj.is_none() && cpf.is_none() {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let uf = values[2]
+        .take()
+        .filter(|v| valid_uf_sigla(v))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let c_sit = values[3]
+        .take()
+        .and_then(|v| match v.as_str() {
+            "0" => Some(0u8),
+            "1" => Some(1u8),
+            _ => None,
+        })
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let parse_cred = |raw: Option<String>| -> Result<u8, NfeError> {
+        match raw.as_deref() {
+            Some("0") => Ok(0),
+            Some("1") => Ok(1),
+            Some("2") => Ok(2),
+            Some("3") => Ok(3),
+            Some("4") => Ok(4),
+            _ => Err(NfeError::InvalidSefazResponse),
+        }
+    };
+    let ind_cred_nfe = parse_cred(values[4].take())?;
+    let ind_cred_cte = parse_cred(values[5].take())?;
+    let x_nome = values[6]
+        .take()
+        .filter(|v| valid_tstring(v, 1, 60))
+        .ok_or(NfeError::InvalidSefazResponse)?;
+    let x_fant = values[7].take();
+    if x_fant.as_deref().is_some_and(|v| !valid_tstring(v, 1, 60)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let x_reg_apur = values[8].take();
+    if x_reg_apur.as_deref().is_some_and(|v| {
+        let len = v.trim().chars().count();
+        !(1..=60).contains(&len) || v.chars().any(char::is_control)
+    }) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let cnae = values[9].take();
+    if cnae
+        .as_deref()
+        .is_some_and(|v| !(6..=7).contains(&v.len()) || !v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let d_ini_ativ = values[10].take();
+    if d_ini_ativ.as_deref().is_some_and(|v| !valid_xsd_date(v)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let d_ult_sit = values[11].take();
+    if d_ult_sit.as_deref().is_some_and(|v| !valid_xsd_date(v)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let d_baixa = values[12].take();
+    if d_baixa.as_deref().is_some_and(|v| !valid_xsd_date(v)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let ie_unica = values[13].take();
+    if ie_unica.as_deref().is_some_and(|v| !valid_t_ie(v)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    let ie_atual = values[14].take();
+    if ie_atual.as_deref().is_some_and(|v| !valid_t_ie(v)) {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+
+    Ok(NfeRegistrationRecord {
+        ie,
+        cnpj,
+        cpf,
+        uf,
+        c_sit,
+        ind_cred_nfe,
+        ind_cred_cte,
+        x_nome,
+        x_fant,
+        x_reg_apur,
+        cnae,
+        d_ini_ativ,
+        d_ult_sit,
+        d_baixa,
+        ie_unica,
+        ie_atual,
+        ender,
+    })
+}
+
+fn parse_cad_ender(
+    node: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
+) -> Result<NfeRegistrationAddress, NfeError> {
+    const ENDER_FIELDS: [&str; 7] = ["xLgr", "nro", "xCpl", "xBairro", "cMun", "xMun", "CEP"];
+    let [x_lgr, nro, x_cpl, x_bairro, c_mun, x_mun, cep] =
+        read_ordered_children(node, ENDER_FIELDS)?;
+    if x_lgr.as_deref().is_some_and(|v| !valid_tstring(v, 1, 255))
+        || nro.as_deref().is_some_and(|v| !valid_tstring(v, 1, 60))
+        || x_cpl.as_deref().is_some_and(|v| !valid_tstring(v, 1, 60))
+        || x_bairro
+            .as_deref()
+            .is_some_and(|v| !valid_tstring(v, 1, 60))
+        || c_mun
+            .as_deref()
+            .is_some_and(|v| v.len() != 7 || !v.bytes().all(|b| b.is_ascii_digit()))
+        || x_mun.as_deref().is_some_and(|v| !valid_tstring(v, 1, 60))
+        || cep
+            .as_deref()
+            .is_some_and(|v| !(7..=8).contains(&v.len()) || !v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(NfeError::InvalidSefazResponse);
+    }
+    Ok(NfeRegistrationAddress {
+        x_lgr,
+        nro,
+        x_cpl,
+        x_bairro,
+        c_mun,
+        x_mun,
+        cep,
+    })
+}
 fn result_from_node(
     root: ua_cryptography_xml_c14n::roxmltree::Node<'_, '_>,
     service: SefazService,
@@ -1084,10 +1722,16 @@ fn result_from_node(
     };
     let protocol = root.descendants().find(|n| {
         n.is_element()
-            && matches!(n.tag_name().name(), "infProt" | "infEvento" | "infInut")
+            && matches!(
+                n.tag_name().name(),
+                "infProt" | "infEvento" | "infInut" | "infCons"
+            )
             && is_nfe_node(*n)
     });
-    let status = if service == SefazService::Inutilization {
+    let status = if matches!(
+        service,
+        SefazService::Inutilization | SefazService::RegistrationQuery
+    ) {
         protocol.unwrap_or(root)
     } else {
         root
@@ -1333,21 +1977,30 @@ pub(crate) mod tests {
     }
     pub(crate) fn local_mtls_client() -> (SefazClient, std::thread::JoinHandle<String>) {
         local_mtls_client_with_responder(|request| {
-            let (result_root, root_attrs, status_xml) = if request.contains("<envEvento") {
-                ("retEnvEvento", "", "<cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><nProt>135260000000003</nProt></infEvento></retEvento>")
+            let (result_root, root_attrs, include_tp_amb, status_xml) = if request
+                .contains("<envEvento")
+            {
+                ("retEnvEvento", "", true, "<cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><nProt>135260000000003</nProt></infEvento></retEvento>")
             } else if request.contains("<inutNFe") {
-                ("retInutNFe", "", "<infInut><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>102</cStat><xMotivo>Inutilizacao homologada</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut>")
+                ("retInutNFe", "", true, "<infInut><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>102</cStat><xMotivo>Inutilizacao homologada</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut>")
             } else if request.contains("<consStatServ") {
-                ("retConsStatServ", " versao=\"4.00\"", "<verAplic>SVRS2026</verAplic><cStat>107</cStat><xMotivo>Servico em Operacao</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><tMed>1</tMed>")
+                ("retConsStatServ", " versao=\"4.00\"", true, "<verAplic>SVRS2026</verAplic><cStat>107</cStat><xMotivo>Servico em Operacao</xMotivo><cUF>35</cUF><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><tMed>1</tMed>")
+            } else if request.contains("<ConsCad") {
+                ("retConsCad", " versao=\"2.00\"", false, "<infCons><verAplic>SP_NFE_PL009_V4</verAplic><cStat>111</cStat><xMotivo>Consulta cadastro com uma ocorrencia</xMotivo><UF>SP</UF><CNPJ>12ABC34501DE35</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>12ABC34501DE35</CNPJ><UF>SP</UF><cSit>1</cSit><indCredNFe>1</indCredNFe><indCredCTe>0</indCredCTe><xNome>EMPRESA TESTE LTDA</xNome><xFant>EMPRESA TESTE</xFant><xRegApur>NORMAL</xRegApur><CNAE>4711302</CNAE><dIniAtiv>2020-01-15</dIniAtiv><dUltSit>2025-05-01</dUltSit><ender><xLgr>RUA TESTE</xLgr><nro>100</nro><xBairro>CENTRO</xBairro><cMun>3550308</cMun><xMun>SAO PAULO</xMun><CEP>01001000</CEP></ender></infCad></infCons>")
             } else if request.contains("<consReciNFe") {
-                ("retConsReciNFe", "", "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
+                ("retConsReciNFe", "", true, "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
             } else if request.contains("<consSitNFe") {
-                ("retConsSitNFe", "", "<cStat>100</cStat><xMotivo>Autorizado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000002</nProt></infProt></protNFe>")
+                ("retConsSitNFe", "", true, "<cStat>100</cStat><xMotivo>Autorizado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000002</nProt></infProt></protNFe>")
             } else {
-                ("retEnviNFe", "", "<cStat>103</cStat><xMotivo>Lote recebido</xMotivo><infRec><nRec>123456789012345</nRec></infRec>")
+                ("retEnviNFe", "", true, "<cStat>103</cStat><xMotivo>Lote recebido</xMotivo><infRec><nRec>123456789012345</nRec></infRec>")
+            };
+            let tp_amb_xml = if include_tp_amb {
+                "<tpAmb>2</tpAmb>"
+            } else {
+                ""
             };
             format!(
-                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><{result_root} xmlns=\"{NFE_NAMESPACE}\"{root_attrs}><tpAmb>2</tpAmb>{status_xml}</{result_root}></nfeResultMsg></s:Body></s:Envelope>"
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><{result_root} xmlns=\"{NFE_NAMESPACE}\"{root_attrs}>{tp_amb_xml}{status_xml}</{result_root}></nfeResultMsg></s:Body></s:Envelope>"
             )
         })
     }
@@ -2074,6 +2727,202 @@ pub(crate) mod tests {
         ] {
             assert_eq!(
                 wrap(&bad_payload).parse_service_status(),
+                Err(NfeError::InvalidSefazResponse),
+                "expected rejection for payload={bad_payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn registration_query_request_and_response_pass_official_schemas_over_local_mtls() {
+        let (client, server) = local_mtls_client();
+        let query = NfeRegistrationQuery::by_cnpj("SP", "12ABC34501DE35");
+        let result = client.query_registration(&query).unwrap();
+        let request = server.join().unwrap();
+
+        assert!(result.has_matches());
+        assert_eq!(result.environment, SefazEnvironment::Homologation);
+        assert_eq!(result.http_status, 200);
+        assert_eq!(result.version.as_deref(), Some("2.00"));
+        assert_eq!(result.ver_aplic.as_deref(), Some("SP_NFE_PL009_V4"));
+        assert_eq!(result.c_stat.as_deref(), Some("111"));
+        assert_eq!(result.uf.as_deref(), Some("SP"));
+        assert_eq!(
+            result.filter,
+            Some(NfeRegistrationFilter::Cnpj("12ABC34501DE35".into()))
+        );
+        assert_eq!(result.dh_cons.as_deref(), Some("2026-12-02T06:45:00-03:00"));
+        assert_eq!(result.c_uf.as_deref(), Some("35"));
+        assert_eq!(result.records.len(), 1);
+        let rec = &result.records[0];
+        assert!(rec.is_enabled());
+        assert_eq!(rec.ie, "110042490114");
+        assert_eq!(rec.cnpj.as_deref(), Some("12ABC34501DE35"));
+        assert_eq!(rec.uf, "SP");
+        assert_eq!(rec.ind_cred_nfe, 1);
+        assert_eq!(rec.ind_cred_cte, 0);
+        assert_eq!(rec.x_nome, "EMPRESA TESTE LTDA");
+        assert_eq!(rec.cnae.as_deref(), Some("4711302"));
+        assert_eq!(rec.d_ini_ativ.as_deref(), Some("2020-01-15"));
+        assert_eq!(
+            rec.ender.as_ref().and_then(|e| e.cep.as_deref()),
+            Some("01001000")
+        );
+
+        assert!(request.contains("application/soap+xml"));
+        assert!(request.contains("CadConsultaCadastro4/consultaCadastro"));
+        let soap_request = request.split_once("\r\n\r\n").unwrap().1;
+        let soap = ua_cryptography_xml_c14n::roxmltree::Document::parse(soap_request).unwrap();
+        let envelope = soap.root_element();
+        assert!(envelope.has_tag_name((SOAP12_NAMESPACE, "Envelope")));
+        let body = envelope.first_element_child().unwrap();
+        let message = body.first_element_child().unwrap();
+        assert!(message.has_tag_name((
+            SefazService::RegistrationQuery.service_namespace().as_str(),
+            "nfeDadosMsg"
+        )));
+        let payload = message.first_element_child().unwrap();
+        assert!(payload.has_tag_name((NFE_NAMESPACE, "ConsCad")));
+        let request_xml = &soap_request[payload.range()];
+        let request_schema = super::super::tests::validate_test_xsd(
+            request_xml,
+            "ConsultaCadastro_NFe_v2.00/consCad_v2.00.xsd",
+        );
+        assert!(
+            request_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&request_schema.stderr)
+        );
+
+        let response_xml = "<retConsCad xmlns=\"http://www.portalfiscal.inf.br/nfe\" versao=\"2.00\"><infCons><verAplic>SP_NFE_PL009_V4</verAplic><cStat>111</cStat><xMotivo>Consulta cadastro com uma ocorrencia</xMotivo><UF>SP</UF><CNPJ>12ABC34501DE35</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>12ABC34501DE35</CNPJ><UF>SP</UF><cSit>1</cSit><indCredNFe>1</indCredNFe><indCredCTe>0</indCredCTe><xNome>EMPRESA TESTE LTDA</xNome><xFant>EMPRESA TESTE</xFant><xRegApur>NORMAL</xRegApur><CNAE>4711302</CNAE><dIniAtiv>2020-01-15</dIniAtiv><dUltSit>2025-05-01</dUltSit><ender><xLgr>RUA TESTE</xLgr><nro>100</nro><xBairro>CENTRO</xBairro><cMun>3550308</cMun><xMun>SAO PAULO</xMun><CEP>01001000</CEP></ender></infCad></infCons></retConsCad>";
+        let response_schema = super::super::tests::validate_test_xsd(
+            response_xml,
+            "ConsultaCadastro_NFe_v2.00/retConsCad_v2.00.xsd",
+        );
+        assert!(
+            response_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&response_schema.stderr)
+        );
+
+        for valid_query in [
+            NfeRegistrationQuery::by_ie("SP", "110042490114"),
+            NfeRegistrationQuery::by_cnpj("SU", "11222333000181"),
+            NfeRegistrationQuery::by_cpf("RS", "11144477735"),
+        ] {
+            let xml = valid_query.to_xml().unwrap();
+            let check = super::super::tests::validate_test_xsd(
+                &xml,
+                "ConsultaCadastro_NFe_v2.00/consCad_v2.00.xsd",
+            );
+            assert!(
+                check.status.success(),
+                "{}",
+                String::from_utf8_lossy(&check.stderr)
+            );
+        }
+
+        let multi_occurrence = "<retConsCad xmlns=\"http://www.portalfiscal.inf.br/nfe\" versao=\"2.00\"><infCons><verAplic>SVRS2026</verAplic><cStat>112</cStat><xMotivo>Mais de uma ocorrencia</xMotivo><UF>RS</UF><IE>ISENTO</IE><dhCons>2026-12-02T06:45:00Z</dhCons><cUF>43</cUF><infCad><IE>110042490114</IE><CPF>11144477735</CPF><UF>RS</UF><cSit>0</cSit><indCredNFe>4</indCredNFe><indCredCTe>4</indCredCTe><xNome>PRODUTOR RURAL A</xNome><dBaixa>2024-12-31</dBaixa><IEUnica>110042490114</IEUnica><IEAtual>110042490114</IEAtual></infCad><infCad><IE>ISENTO</IE><CNPJ>11222333000181</CNPJ><UF>RS</UF><cSit>1</cSit><indCredNFe>2</indCredNFe><indCredCTe>1</indCredCTe><xNome>FILIAL B</xNome></infCad></infCons></retConsCad>";
+        assert!(super::super::tests::validate_test_xsd(
+            multi_occurrence,
+            "ConsultaCadastro_NFe_v2.00/retConsCad_v2.00.xsd",
+        )
+        .status
+        .success());
+        let multi_resp = SefazResponse {
+            environment: SefazEnvironment::Production,
+            status: 200,
+            body: format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><consultaCadastro4Result xmlns=\"http://www.portalfiscal.inf.br/nfe/wsdl/CadConsultaCadastro4\">{}</consultaCadastro4Result></s:Body></s:Envelope>",
+                xml_escape(multi_occurrence)
+            ),
+        };
+        let parsed_multi = multi_resp.parse_registration_query().unwrap();
+        assert!(parsed_multi.has_matches());
+        assert_eq!(parsed_multi.records.len(), 2);
+        assert!(!parsed_multi.records[0].is_enabled());
+        assert!(parsed_multi.records[1].is_enabled());
+        let generic = multi_resp.parse(SefazService::RegistrationQuery).unwrap();
+        assert_eq!(generic.c_stat.as_deref(), Some("112"));
+    }
+
+    #[test]
+    fn registration_query_rejects_invalid_inputs_and_malformed_responses() {
+        for invalid_query in [
+            NfeRegistrationQuery::by_cnpj("XX", "11222333000181"),
+            NfeRegistrationQuery::by_cnpj("SP", "11222333000182"),
+            NfeRegistrationQuery::by_cnpj("SP", "12ABC34501DE36"),
+            NfeRegistrationQuery::by_cnpj("SP", "11.222.333/0001-81"),
+            NfeRegistrationQuery::by_cpf("SP", "11144477736"),
+            NfeRegistrationQuery::by_cpf("SP", "111.444.777-35"),
+            NfeRegistrationQuery::by_ie("SP", "110042490115"),
+            NfeRegistrationQuery::by_ie("SP", "ISENTO"),
+            NfeRegistrationQuery::by_ie("SU", "123456789"),
+        ] {
+            assert_eq!(
+                invalid_query.to_xml(),
+                Err(NfeError::InvalidSefazRequest),
+                "expected rejection for {invalid_query:?}"
+            );
+        }
+
+        let bad_request_xsd = super::super::tests::validate_test_xsd(
+            "<ConsCad xmlns=\"http://www.portalfiscal.inf.br/nfe\" versao=\"2.00\"><infCons><xServ>CONS-CAD</xServ><UF>XX</UF><CNPJ>11222333000181</CNPJ></infCons></ConsCad>",
+            "ConsultaCadastro_NFe_v2.00/consCad_v2.00.xsd",
+        );
+        assert!(!bad_request_xsd.status.success());
+
+        let (not_found_client, not_found_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg><retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP_NFE</verAplic><cStat>259</cStat><xMotivo>CNPJ nao cadastrado</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF></infCons></retConsCad></nfeResultMsg></s:Body></s:Envelope>"
+            )
+        });
+        let not_found = not_found_client
+            .query_registration(&NfeRegistrationQuery::by_cnpj("SP", "11222333000181"))
+            .unwrap();
+        let _ = not_found_server.join().unwrap();
+        assert!(!not_found.has_matches());
+        assert_eq!(not_found.c_stat.as_deref(), Some("259"));
+        assert!(not_found.records.is_empty());
+
+        let (fault_client, fault_server) = local_mtls_client_with_responder(|_| {
+            format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><s:Fault><s:Code><s:Value>s:Receiver</s:Value></s:Code><s:Reason><s:Text xml:lang=\"pt\">Erro interno</s:Text></s:Reason></s:Fault></s:Body></s:Envelope>"
+            )
+        });
+        let fault = fault_client
+            .query_registration(&NfeRegistrationQuery::by_cnpj("SP", "11222333000181"))
+            .unwrap();
+        let _ = fault_server.join().unwrap();
+        assert!(!fault.has_matches());
+        assert_eq!(
+            fault.soap_fault.as_ref().and_then(|f| f.reason.as_deref()),
+            Some("Erro interno")
+        );
+
+        let wrap = |inner: &str| {
+            SefazResponse {
+            environment: SefazEnvironment::Homologation,
+            status: 200,
+            body: format!(
+                "<s:Envelope xmlns:s=\"{SOAP12_NAMESPACE}\"><s:Body><nfeResultMsg>{inner}</nfeResultMsg></s:Body></s:Envelope>"
+            ),
+        }
+        };
+        for bad_payload in [
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><infCons><verAplic>SP</verAplic><cStat>259</cStat><xMotivo>Nao</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"urn:attacker\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>259</cStat><xMotivo>Nao</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>25</cStat><xMotivo>Nao</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>259</cStat><xMotivo>Nao</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><CPF>11144477735</CPF><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>259</cStat><xMotivo>Nao</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-02-30T06:45:00-03:00</dhCons><cUF>35</cUF></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>111</cStat><xMotivo>Ok</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>11222333000181</CNPJ><UF>SU</UF><cSit>1</cSit><indCredNFe>1</indCredNFe><indCredCTe>0</indCredCTe><xNome>TESTE</xNome></infCad></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>111</cStat><xMotivo>Ok</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>11222333000181</CNPJ><UF>SP</UF><cSit>9</cSit><indCredNFe>1</indCredNFe><indCredCTe>0</indCredCTe><xNome>TESTE</xNome></infCad></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>111</cStat><xMotivo>Ok</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>11222333000181</CNPJ><UF>SP</UF><cSit>1</cSit><indCredNFe>5</indCredNFe><indCredCTe>0</indCredCTe><xNome>TESTE</xNome></infCad></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>111</cStat><xMotivo>Ok</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>11222333000181</CNPJ><UF>SP</UF><cSit>1</cSit><indCredNFe>1</indCredNFe><indCredCTe>0</indCredCTe><xNome>TESTE</xNome><dIniAtiv>2026-02-30</dIniAtiv></infCad></infCons></retConsCad>"),
+            format!("<retConsCad xmlns=\"{NFE_NAMESPACE}\" versao=\"2.00\"><infCons><verAplic>SP</verAplic><cStat>111</cStat><xMotivo>Ok</xMotivo><UF>SP</UF><CNPJ>11222333000181</CNPJ><dhCons>2026-12-02T06:45:00-03:00</dhCons><cUF>35</cUF><infCad><IE>110042490114</IE><CNPJ>11222333000181</CNPJ><UF>SP</UF><cSit>1</cSit><indCredNFe>1</indCredNFe><indCredCTe>0</indCredCTe><xNome>TESTE</xNome><ender><CEP>123</CEP></ender></infCad></infCons></retConsCad>"),
+        ] {
+            assert_eq!(
+                wrap(&bad_payload).parse_registration_query(),
                 Err(NfeError::InvalidSefazResponse),
                 "expected rejection for payload={bad_payload}"
             );
