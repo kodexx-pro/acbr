@@ -12,15 +12,16 @@ Status aferido em 2026-12-01 na branch `rust`. “Parcial” significa que exist
 | Autorização (`NFeAutorizacao4`) | Parcial | Monta chamada, assina NF-e e interpreta um subconjunto da resposta. Sem matriz de endpoint por UF, contingência ou homologação. |
 | Retorno de autorização (`NFeRetAutorizacao4`) | Parcial | Consulta de recibo e extração básica de status/protocolo. |
 | Consulta de protocolo (`NFeConsultaProtocolo4`) | Parcial | Consulta por chave e interpretação resumida de `retConsSitNFe/infProt`. |
-| Evento de cancelamento (`NFeRecepcaoEvento4`, 110111) | Parcial | Modelo valida chave, UF, CNPJ numérico/checksum e raiz, protocolo de 15 dígitos (P23 do evento 110111), data e justificativa; serializa e assina `infEvento`; parser extrai campos básicos de `retEnvEvento`. Corresponde ao recorte descrito no MOC 7.0, seção 5.9. CNPJ alfanumérico ainda não é suportado. |
-| Inutilização (`NFeInutilizacao4`) | Pendente | A NT 2023.002 v1.02 prevê o desligamento em AC, BA e SP. A disponibilidade efetiva por autorizador e ambiente não foi verificada. |
+| Evento de cancelamento (`NFeRecepcaoEvento4`, 110111) | Parcial | Modelo valida chave, UF, CNPJ numérico/checksum e raiz, protocolo de 15 dígitos (P23 do evento 110111), data e justificativa; serializa e assina `infEvento`; parser extrai campos básicos de `retEnvEvento`. Corresponde ao recorte descrito no MOC 7.0, seção 5.9. CNPJ alfanumérico ainda não é suportado neste evento. |
+| Inutilização (`NFeInutilizacao4`) | Parcial | Modelo `NfeInutilization`, assinatura de `infInut`, envio SOAP/mTLS e leitura básica de `retInutNFe`; teste local valida XML da requisição, retorno e documento processado contra XSD v4.00 fixados, mais assinatura independente. Não há disponibilidade operacional por UF/autorizador/ambiente verificada nem homologação. |
 | Outros eventos (CC-e, manifestação, EPEC, RTC etc.) | Não implementados | Exigem modelos, regras, schemas e respostas próprios; não devem ser considerados cobertos pelo suporte ao cancelamento. |
 | XSD de eventos, validação total e homologação | Parcial | Validação local cobre o detalhe, o evento assinado e o lote 110111 pelos esquemas oficiais. Os demais eventos, o esquema de retorno do cancelamento e a homologação seguem pendentes. |
 
 ## Comparação com o ACBr Pascal
 
 - O cancelamento foi mapeado pelo contrato do [MOC 7.0, seção 5.9 (nProt: 15 dígitos)](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=LrBx7WT9PuA%3D#page=105) e comparado com o fluxo Pascal [TACBrNFe.Cancelamento/EnviarEvento](https://github.com/frones/ACBr/blob/master/Fontes/ACBrDFe/ACBrNFe/ACBrNFe.pas). Esse código monta o evento 110111 com CNPJ, UF da chave, data, protocolo e justificativa; a crate exige esses dados explicitamente. A cópia trunk2 não está configurada como remote local, então não afirmamos equivalência linha a linha com uma revisão específica. A implementação Rust é só o evento 110111; não porta os demais métodos/eventos do ACBr.
-- Inutilização permanece uma lacuna. A nota técnica especifica desligamento em AC, BA e SP, sem comprovar execução ou indisponibilidade geral do serviço. A disponibilidade deve ser apurada por autorizador e ambiente antes de definir a operação. [NT 2023.002 v1.02, seção 2.5](https://dfe-portal.svrs.rs.gov.br/NFE/DownloadArquivoEstatico/?sistema=NFE&tipoArquivo=3&nomeArquivo=NFe_NT2023.002_v1.02%20(Fim%20autoriza%C3%A7%C3%A3o%20ass%C3%ADncrona%20e%20inutiliza%C3%A7%C3%A3o).pdf).
+- O fluxo Pascal ACBr expõe inutilização NF-e e catálogo de endpoint por UF/ambiente em [ACBrNFeServicos.ini](https://github.com/frones/ACBr/blob/master/Fontes/ACBrDFe/ACBrNFe/ACBrNFeServicos.ini); Rust implementa o contrato v4.00 síncrono, sem portar o catálogo. O MOC online consultado em 2026-12-01 registra cronograma para eliminação dos serviços até 01/02/2027, sem confirmar status operacional individual por UF/autorizador/ambiente. [MOC — NFeInutilização](https://moc.sped.fazenda.pr.gov.br/NFe_NFCe/NFeInutilizacao.html), [histórico de implantação](https://moc.sped.fazenda.pr.gov.br/NFe_NFCe/HistoricoDeImpla.html).
+- Os schemas usados e sua proveniência/hash são descritos em [Inutilizacao_NFe_v4.00/README.md](../crates/acbr-dfe/tests/schemas/Inutilizacao_NFe_v4.00/README.md). O leiaute vem do espelho PL_010d v1.03 (alteração do CNPJ alfanumérico) e os wrappers globais foram criados localmente; hashes e limites de procedência estão registrados. A disponibilidade real por UF e identidade byte a byte do leiaute com o pacote baixado diretamente do Portal SVRS não foram verificadas.
 - A lista de serviços e endpoints é publicada no [Portal Nacional da NF-e](https://www.nfe.fazenda.gov.br/portal/WebServices.aspx?AspxAutoDetectCookieSupport=1) e varia por UF, autorizador, serviço e ambiente. A crate exige configuração explícita e não mantém catálogo embutido.
 
 ## Como reproduzir
@@ -33,12 +34,12 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-Os testes de cancelamento usam apenas fixtures e servidor HTTPS em loopback. Nenhuma nota real é enviada. A validação XSD e a assinatura independente são offline.
+Os testes de cancelamento e inutilização usam apenas fixtures e servidor HTTPS em loopback. Nenhuma nota real é enviada. A validação XSD e a assinatura independente são offline.
 
 ## Lacunas prioritárias
 
 1. Ampliar grupos e validações NF-e alinhados às notas técnicas/XSD vigentes, incluindo novos leiautes fiscais.
-2. Completar os modelos de resposta e validar `retEnvEvento` pelo XSD aplicável.
+2. Completar modelos de resposta e validar `retEnvEvento` pelo XSD aplicável; ampliar a interpretação estruturada de `retInutNFe`.
 3. Adicionar CC-e e outros eventos que sejam aplicáveis ao contribuinte, cada qual com contrato oficial, XSD e parser próprios.
 4. Criar catálogo versionado de endpoints por serviço/UF/ambiente, com atualização rastreável a fonte oficial.
 5. Desenvolver retries idempotentes e contingência; validar cadeia, validade e revogação do A1; homologar com certificados e documentos de teste autorizados pelo responsável.

@@ -35,7 +35,9 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 - [x] Implementar autorização de lote (`enviNFe`, 1–50 documentos; síncrono limitado a 1), retorno de autorização (`consReciNFe`) e consulta de protocolo (`consSitNFe`), assinando as NF-e do lote com A1.
 - [x] Implementar registro de cancelamento (`envEvento`, evento 110111) com `infEvento` assinado por A1, validação dos dados essenciais e leitura do resultado `retEnvEvento/retEvento/infEvento`.
 - [x] Validar `detEvento`, `evento` e `envEvento` do cancelamento 110111 com XSD oficiais e verificar a assinatura dentro do SOAP em teste local.
-- [ ] Mapear a disponibilidade da inutilização por autorizador e ambiente antes de portar a operação.
+- [x] Implementar inutilização síncrona (`NFeInutilizacao4`, método `nfeInutilizacaoNF`) para modelos 55/65; assinar `infInut`, verificar faixa até 10.000 e interpretar status/motivo/protocolo em `retInutNFe`.
+- [x] Validar requisição, resposta e documento processado de inutilização contra XSD de leiaute 4.00; cobrir CNPJ alfanumérico conforme NT 2026.004 e assinatura independente em servidor mTLS local. Proveniência/limites do leiaute PL_010d v1.03 e wrappers locais estão no README da fixture.
+- [ ] Mapear a disponibilidade operacional da inutilização por autorizador, ambiente e UF antes de transmitir; o MOC vigente lista eliminação dos serviços até 01/02/2027.
 - [x] Interpretar `retEnviNFe`, `retConsReciNFe`, `retConsSitNFe`, `infProt` e SOAP Fault em resultado estruturado, limitando tamanho e texto e conferindo namespace e ambiente retornado.
 - [x] Interpretar resultado básico do evento (`retEnvEvento/retEvento/infEvento`); o extrator expõe status, motivo, chave e protocolo quando presentes.
 - [ ] Implementar configuração/registro versionado de endpoints por UF, autorizador, serviço e ambiente; a aplicação deve consultar as listas oficiais vigentes.
@@ -46,7 +48,7 @@ O XML segue a ordem de elementos do leiaute NF-e 4.00 e declara o namespace ofic
 
 O transporte e as operações locais estão implementados, mas não houve conexão à SEFAZ nem envio de documento real. A fase não está completa: o chamador fornece endpoint oficial do autorizador/serviço/ambiente; os resultados são parciais e não substituem interpretação integral do protocolo fiscal. A validação XSD foi executada para fixtures da crate, não para todo o leiaute NF-e ou evento. Ainda não há validação de cadeia, validade, revogação ou OIDs ICP-Brasil do certificado A1.
 
-A nota técnica especifica o desligamento da inutilização em AC, BA e SP. Ela não comprova o desligamento operacional nem estende a medida às demais UFs. Confirme a disponibilidade de inutilização e autorização assíncrona no ambiente escolhido antes de usar esses fluxos. [NT 2023.002 v1.02, seção 2.5](https://dfe-portal.svrs.rs.gov.br/NFE/DownloadArquivoEstatico/?sistema=NFE&tipoArquivo=3&nomeArquivo=NFe_NT2023.002_v1.02%20(Fim%20autoriza%C3%A7%C3%A3o%20ass%C3%ADncrona%20e%20inutiliza%C3%A7%C3%A3o).pdf).
+O histórico de implantação do MOC consultado em 2026-12-01 registra a eliminação dos serviços de inutilização até 01/02/2027, mas não confirma a situação de cada UF/autorizador nem homologação ou produção. Confirme o estado do serviço e endpoint oficial para o ambiente escolhido antes de transmitir. [MOC — NFeInutilização](https://moc.sped.fazenda.pr.gov.br/NFe_NFCe/NFeInutilizacao.html), [histórico de implantação](https://moc.sped.fazenda.pr.gov.br/NFe_NFCe/HistoricoDeImpla.html).
 
 ## Referência
 

@@ -159,6 +159,7 @@ pub enum SefazService {
     AuthorizationReturn,
     ProtocolQuery,
     EventReception,
+    Inutilization,
 }
 impl SefazService {
     fn wsdl_name(self) -> &'static str {
@@ -167,6 +168,7 @@ impl SefazService {
             Self::AuthorizationReturn => "NFeRetAutorizacao4",
             Self::ProtocolQuery => "NFeConsultaProtocolo4",
             Self::EventReception => "NFeRecepcaoEvento4",
+            Self::Inutilization => "NFeInutilizacao4",
         }
     }
     fn operation_name(self) -> &'static str {
@@ -175,6 +177,7 @@ impl SefazService {
             Self::AuthorizationReturn => "nfeRetAutorizacaoLote",
             Self::ProtocolQuery => "nfeConsultaNF",
             Self::EventReception => "nfeRecepcaoEvento",
+            Self::Inutilization => "nfeInutilizacaoNF",
         }
     }
     fn request_root(self) -> &'static str {
@@ -183,6 +186,7 @@ impl SefazService {
             Self::AuthorizationReturn => "consReciNFe",
             Self::ProtocolQuery => "consSitNFe",
             Self::EventReception => "envEvento",
+            Self::Inutilization => "inutNFe",
         }
     }
     fn result_root(self) -> &'static str {
@@ -191,6 +195,7 @@ impl SefazService {
             Self::AuthorizationReturn => "retConsReciNFe",
             Self::ProtocolQuery => "retConsSitNFe",
             Self::EventReception => "retEnvEvento",
+            Self::Inutilization => "retInutNFe",
         }
     }
     fn service_namespace(self) -> String {
@@ -230,6 +235,11 @@ impl SefazOperation {
             service: SefazService::EventReception,
         }
     }
+    pub const fn inutilization() -> Self {
+        Self {
+            service: SefazService::Inutilization,
+        }
+    }
     pub const fn service(self) -> SefazService {
         self.service
     }
@@ -266,6 +276,7 @@ impl SefazOperation {
             SefazService::AuthorizationReturn => format!("<consReciNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><nRec>{}</nRec></consReciNFe>", xml_escape(input)),
             SefazService::ProtocolQuery => format!("<consSitNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><tpAmb>{tp_amb}</tpAmb><xServ>CONSULTAR</xServ><chNFe>{}</chNFe></consSitNFe>", xml_escape(input)),
             SefazService::EventReception => input.to_owned(),
+            SefazService::Inutilization => input.to_owned(),
         }
     }
 }
@@ -400,6 +411,20 @@ impl SefazClient {
         self.execute(&SefazOperation::event_reception(), &signed)
     }
 
+    /// Inutiliza uma faixa de numeração (modelo 55 ou 65), assinando `infInut`
+    /// com a identidade A1 e usando o endpoint configurado explicitamente.
+    pub fn inutilize(&self, request: &NfeInutilization) -> Result<SefazServiceResult, NfeError> {
+        let unsigned = request.to_xml(self.endpoint.environment())?;
+        let signed = super::signature::sign_xml_fragment(
+            &unsigned,
+            "infInut",
+            &request.request_id(),
+            &self.signing_key,
+            &self.certificate_der,
+        )?;
+        self.execute(&SefazOperation::inutilization(), &signed)
+    }
+
     fn execute(
         &self,
         operation: &SefazOperation,
@@ -461,6 +486,111 @@ pub struct NfeCancellation {
     pub authorization_protocol: String,
     pub occurred_at: String,
     pub justification: String,
+}
+
+/// Pedido de inutilização NF-e/NFC-e conforme `NFeInutilizacao4` e MOC atual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NfeInutilization {
+    pub c_uf: String,
+    pub issuer_cnpj: String,
+    pub year: u8,
+    pub model: u8,
+    pub series: u16,
+    pub initial_number: u32,
+    pub final_number: u32,
+    pub justification: String,
+}
+
+impl NfeInutilization {
+    /// Identificador assinado (ID + UF + ano + CNPJ + modelo + série + faixa).
+    pub fn request_id(&self) -> String {
+        format!(
+            "ID{}{:02}{}{:02}{:03}{:09}{:09}",
+            self.c_uf,
+            self.year,
+            self.issuer_cnpj,
+            self.model,
+            self.series,
+            self.initial_number,
+            self.final_number
+        )
+    }
+
+    /// Serializa a requisição sem assinatura; `SefazClient::inutilize` assina
+    /// o `infInut` antes do envio.
+    pub fn to_xml(&self, environment: SefazEnvironment) -> Result<String, NfeError> {
+        self.validate()?;
+        Ok(format!(
+            "<inutNFe xmlns=\"{NFE_NAMESPACE}\" versao=\"4.00\"><infInut Id=\"{}\"><tpAmb>{}</tpAmb><xServ>INUTILIZAR</xServ><cUF>{}</cUF><ano>{:02}</ano><CNPJ>{}</CNPJ><mod>{:02}</mod><serie>{}</serie><nNFIni>{}</nNFIni><nNFFin>{}</nNFFin><xJust>{}</xJust></infInut></inutNFe>",
+            self.request_id(),
+            environment.tp_amb(),
+            self.c_uf,
+            self.year,
+            self.issuer_cnpj,
+            self.model,
+            self.series,
+            self.initial_number,
+            self.final_number,
+            xml_escape(&self.justification)
+        ))
+    }
+
+    fn validate(&self) -> Result<(), NfeError> {
+        if !valid_state_code(&self.c_uf)
+            || !valid_cnpj_identifier(&self.issuer_cnpj)
+            || !(6..=99).contains(&self.year)
+            || !matches!(self.model, 55 | 65)
+            || !(1..=999).contains(&self.series)
+            || !(1..=999_999_999).contains(&self.initial_number)
+            || !(1..=999_999_999).contains(&self.final_number)
+            || self.initial_number > self.final_number
+            || self.final_number - self.initial_number >= 10_000
+            || !valid_justification(&self.justification)
+        {
+            return Err(NfeError::InvalidSefazRequest);
+        }
+        Ok(())
+    }
+}
+
+fn valid_cnpj_identifier(value: &str) -> bool {
+    if value.len() != 14 {
+        return false;
+    }
+    let bytes = value.as_bytes();
+    if bytes.iter().all(u8::is_ascii_digit) {
+        return crate::util::validar_cnpj_dfe(value);
+    }
+    if !bytes[..12]
+        .iter()
+        .all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+        || !bytes[12..].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    cnpj_alphanumeric_digit(&bytes[..12]) == Some(bytes[12] - b'0')
+        && cnpj_alphanumeric_digit(&bytes[..13]) == Some(bytes[13] - b'0')
+}
+
+fn cnpj_alphanumeric_digit(value: &[u8]) -> Option<u8> {
+    if !matches!(value.len(), 12 | 13) {
+        return None;
+    }
+    let mut weight = 2u32;
+    let mut sum = 0u32;
+    for byte in value.iter().rev() {
+        if !byte.is_ascii_digit() && !byte.is_ascii_uppercase() {
+            return None;
+        }
+        sum += u32::from(*byte - b'0') * weight;
+        weight = if weight == 9 { 2 } else { weight + 1 };
+    }
+    let remainder = sum % 11;
+    Some(if remainder < 2 {
+        0
+    } else {
+        (11 - remainder) as u8
+    })
 }
 
 impl NfeCancellation {
@@ -738,15 +868,22 @@ fn result_from_node(
         node.tag_name().namespace() == root.tag_name().namespace()
     };
     let protocol = root.descendants().find(|n| {
-        n.is_element() && matches!(n.tag_name().name(), "infProt" | "infEvento") && is_nfe_node(*n)
+        n.is_element()
+            && matches!(n.tag_name().name(), "infProt" | "infEvento" | "infInut")
+            && is_nfe_node(*n)
     });
+    let status = if service == SefazService::Inutilization {
+        protocol.unwrap_or(root)
+    } else {
+        root
+    };
     SefazServiceResult {
         service,
         environment: response.environment,
         http_status: response.status,
-        tp_amb: direct_child_text(root, "tpAmb", &is_nfe_node),
-        c_stat: direct_child_text(root, "cStat", &is_nfe_node),
-        x_motivo: direct_child_text(root, "xMotivo", &is_nfe_node),
+        tp_amb: direct_child_text(status, "tpAmb", &is_nfe_node),
+        c_stat: direct_child_text(status, "cStat", &is_nfe_node),
+        x_motivo: direct_child_text(status, "xMotivo", &is_nfe_node),
         n_rec: descendant_child_text(root, "nRec", &is_nfe_node),
         access_key: protocol.and_then(|n| direct_child_text(n, "chNFe", &is_nfe_node)),
         protocol: protocol
@@ -1098,6 +1235,8 @@ pub(crate) mod tests {
             let request = String::from_utf8_lossy(&bytes).into_owned();
             let (result_root, status_xml) = if request.contains("<envEvento") {
                 ("retEnvEvento", "<cStat>128</cStat><xMotivo>Lote de Evento Processado</xMotivo><retEvento><infEvento><cStat>135</cStat><xMotivo>Evento registrado e vinculado</xMotivo><chNFe>35261111222333000181550010000000011123456784</chNFe><nProt>135260000000003</nProt></infEvento></retEvento>")
+            } else if request.contains("<inutNFe") {
+                ("retInutNFe", "<infInut><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>102</cStat><xMotivo>Inutilizacao homologada</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut>")
             } else if request.contains("<consReciNFe") {
                 ("retConsReciNFe", "<cStat>104</cStat><xMotivo>Lote processado</xMotivo><protNFe><infProt><chNFe>35261111222333000181550010000000011234567890</chNFe><cStat>100</cStat><xMotivo>Autorizado</xMotivo><nProt>135260000000001</nProt></infProt></protNFe>")
             } else if request.contains("<consSitNFe") {
@@ -1181,6 +1320,179 @@ pub(crate) mod tests {
         assert_eq!(result.protocol.as_deref(), Some("135260000000002"));
         assert!(request.contains(&format!("<chNFe>{key}</chNFe>")));
         key.clear();
+    }
+
+    fn valid_inutilization() -> NfeInutilization {
+        NfeInutilization {
+            c_uf: "35".into(),
+            issuer_cnpj: "11222333000181".into(),
+            year: 26,
+            model: 55,
+            series: 1,
+            initial_number: 123,
+            final_number: 125,
+            justification: "Falha de numeracao identificada".into(),
+        }
+    }
+
+    #[test]
+    fn inutilization_request_has_expected_id_and_rejects_invalid_ranges() {
+        let request = valid_inutilization();
+        let xml = request.to_xml(SefazEnvironment::Homologation).unwrap();
+        assert_eq!(request.request_id().len(), 43);
+        assert!(xml.contains("<xServ>INUTILIZAR</xServ>"));
+        assert!(xml.contains("<tpAmb>2</tpAmb>"));
+        for invalid in [
+            NfeInutilization {
+                initial_number: 125,
+                final_number: 123,
+                ..request.clone()
+            },
+            NfeInutilization {
+                final_number: 10_123,
+                ..request.clone()
+            },
+            NfeInutilization {
+                c_uf: "90".into(),
+                ..request.clone()
+            },
+            NfeInutilization {
+                justification: "curta".into(),
+                ..request.clone()
+            },
+            NfeInutilization {
+                model: 99,
+                ..request.clone()
+            },
+        ] {
+            assert_eq!(
+                invalid.to_xml(SefazEnvironment::Homologation),
+                Err(NfeError::InvalidSefazRequest)
+            );
+        }
+    }
+
+    #[test]
+    fn inutilization_alphanumeric_cnpj_uses_current_schema_shape() {
+        let request = NfeInutilization {
+            issuer_cnpj: "12ABC34501DE35".into(),
+            ..valid_inutilization()
+        };
+        let unsigned = request.to_xml(SefazEnvironment::Production).unwrap();
+        let identity = A1Identity::from_pkcs12_der(TEST_P12, TEST_PASSWORD).unwrap();
+        let signed = super::super::signature::sign_xml_fragment(
+            &unsigned,
+            "infInut",
+            &request.request_id(),
+            &identity.signing_key,
+            &identity.certificate_der,
+        )
+        .unwrap();
+        let schema = super::super::tests::validate_test_xsd(
+            &signed,
+            "Inutilizacao_NFe_v4.00/inutNFe_v4.00.xsd",
+        );
+        assert!(
+            schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&schema.stderr)
+        );
+        assert!(super::super::tests::verify_test_signature(&signed, "infInut", true).0);
+        let invalid = NfeInutilization {
+            issuer_cnpj: "12ABC34501DE36".into(),
+            ..request
+        };
+        assert_eq!(
+            invalid.to_xml(SefazEnvironment::Production),
+            Err(NfeError::InvalidSefazRequest)
+        );
+    }
+
+    #[test]
+    fn inutilization_signed_request_and_response_pass_pinned_schemas_over_local_mtls() {
+        let (client, server) = local_mtls_client();
+        let result = client.inutilize(&valid_inutilization()).unwrap();
+        let request = server.join().unwrap();
+        assert_eq!(result.service, SefazService::Inutilization);
+        assert_eq!(result.c_stat.as_deref(), Some("102"));
+        assert_eq!(result.protocol.as_deref(), Some("135260000000003"));
+        assert!(request.contains("NFeInutilizacao4"));
+        assert!(request.contains("<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\">"));
+
+        let soap_request = request.split_once("\r\n\r\n").unwrap().1;
+        let document = ua_cryptography_xml_c14n::roxmltree::Document::parse(soap_request).unwrap();
+        let payload = document
+            .descendants()
+            .find(|n| n.is_element() && n.tag_name().name() == "inutNFe")
+            .unwrap();
+        let signed_xml = &soap_request[payload.range()];
+        let request_schema = super::super::tests::validate_test_xsd(
+            signed_xml,
+            "Inutilizacao_NFe_v4.00/inutNFe_v4.00.xsd",
+        );
+        assert!(
+            request_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&request_schema.stderr)
+        );
+        let (valid_signature, details) =
+            super::super::tests::verify_test_signature(soap_request, "infInut", true);
+        assert!(valid_signature, "{details}");
+
+        let invalid_signature_structure = signed_xml.replacen(
+            "<X509Certificate>",
+            "<X509Certificate unexpected=\"true\">",
+            1,
+        );
+        assert_ne!(invalid_signature_structure, signed_xml);
+        let structural_failure = super::super::tests::validate_test_xsd(
+            &invalid_signature_structure,
+            "Inutilizacao_NFe_v4.00/inutNFe_v4.00.xsd",
+        );
+        assert!(!structural_failure.status.success());
+        assert!(
+            super::super::tests::verify_test_signature(
+                &invalid_signature_structure,
+                "infInut",
+                true,
+            )
+            .0
+        );
+
+        let tampered = signed_xml.replace(
+            "Falha de numeracao identificada",
+            "Faixa incorreta identificada",
+        );
+        assert!(super::super::tests::validate_test_xsd(
+            &tampered,
+            "Inutilizacao_NFe_v4.00/inutNFe_v4.00.xsd",
+        )
+        .status
+        .success());
+        assert!(!super::super::tests::verify_test_signature(&tampered, "infInut", true).0);
+
+        let response_xml = "<retInutNFe xmlns=\"http://www.portalfiscal.inf.br/nfe\" versao=\"4.00\"><infInut><tpAmb>2</tpAmb><verAplic>SVRS2026</verAplic><cStat>102</cStat><xMotivo>Inutilizacao homologada</xMotivo><cUF>35</cUF><ano>26</ano><CNPJ>11222333000181</CNPJ><mod>55</mod><serie>1</serie><nNFIni>123</nNFIni><nNFFin>125</nNFFin><dhRecbto>2026-12-01T12:00:00-03:00</dhRecbto><nProt>135260000000003</nProt></infInut></retInutNFe>";
+        let response_schema = super::super::tests::validate_test_xsd(
+            response_xml,
+            "Inutilizacao_NFe_v4.00/retInutNFe_v4.00.xsd",
+        );
+        assert!(
+            response_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&response_schema.stderr)
+        );
+        let processed_xml = format!(
+            "<ProcInutNFe xmlns=\"http://www.portalfiscal.inf.br/nfe\" versao=\"4.00\">{signed_xml}{response_xml}</ProcInutNFe>"
+        );
+        let processed_schema = super::super::tests::validate_test_xsd(
+            &processed_xml,
+            "Inutilizacao_NFe_v4.00/procInutNFe_v4.00.xsd",
+        );
+        assert!(
+            processed_schema.status.success(),
+            "{}",
+            String::from_utf8_lossy(&processed_schema.stderr)
+        );
     }
 
     #[test]

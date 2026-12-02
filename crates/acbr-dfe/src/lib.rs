@@ -10,7 +10,8 @@ pub mod nfe;
 pub use nfe::canonicalize_xml;
 #[cfg(feature = "std")]
 pub use nfe::sefaz::{
-    A1Identity, SefazClient, SefazEndpoint, SefazEnvironment, SefazOperation, SefazResponse,
+    A1Identity, NfeInutilization, SefazClient, SefazEndpoint, SefazEnvironment, SefazOperation,
+    SefazResponse, SefazService, SefazServiceResult,
 };
 pub use nfe::{
     Address, CofinsTax, Decimal, EmissionDateTime, IcmsTax, InfNFe, Nfe, NfeAdditionalInfo,
